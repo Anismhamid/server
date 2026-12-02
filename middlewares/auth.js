@@ -1,4 +1,5 @@
 const Jwt = require('jsonwebtoken');
+const User = require('../models/User');
 
 const AUTH_COOKIE_NAME = 'safqa_token';
 
@@ -17,6 +18,25 @@ module.exports = async (req, res, next) => {
         const payload = Jwt.verify(token, process.env.JWT_SECRET, {
             algorithms: ['HS256'],
         });
+
+        if (!payload?._id) {
+            throw new Error('Invalid authentication payload');
+        }
+
+        const user = await User.findById(payload._id)
+            .select('_id tokenVersion')
+            .lean();
+
+        if (!user) {
+            throw new Error('User not found');
+        }
+
+        const tokenVersion = payload.tokenVersion ?? 0;
+        const currentTokenVersion = user.tokenVersion ?? 0;
+
+        if (tokenVersion !== currentTokenVersion) {
+            throw new Error('Session invalidated');
+        }
 
         req.payload = payload;
 

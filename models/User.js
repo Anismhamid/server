@@ -128,6 +128,11 @@ const userSchema = new mongoose.Schema(
             select: false,
         },
 
+        tokenVersion: {
+            type: Number,
+            default: 0,
+        },
+
         /*
         |--------------------------------------------------------------------------
         | ONLINE STATUS

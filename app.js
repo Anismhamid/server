@@ -67,16 +67,6 @@ app.use(
     featuredAdWebhookController,
 );
 
-app.post(
-    '/api/featured-ads/test-webhook',
-    express.raw({ type: 'application/json' }),
-    (req, res) => {
-        console.log('Test webhook hit!');
-        console.log('Headers:', req.headers);
-        res.json({ received: true });
-    },
-);
-
 // =======================
 // BODY PARSING & SECURITY
 // =======================
@@ -174,10 +164,8 @@ app.use((err, req, res, next) => {
         return res.status(403).json({ message: 'CORS error: Access denied' });
     }
 
-    console.error(err.stack);
-    res.status(err.status || 500).json({
-        message: err.message || 'Internal Server Error',
-    });
+    console.error('Unhandled application error:', err);
+    res.status(500).json({ message: 'Internal Server Error' });
 });
 
 module.exports = app;

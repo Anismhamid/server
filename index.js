@@ -90,18 +90,27 @@ io.use(async (socket, next) => {
             return next(new Error('Authentication required'));
         }
 
-        const payload = Jwt.verify(token, process.env.JWT_SECRET);
+        const payload = Jwt.verify(token, process.env.JWT_SECRET, {
+            algorithms: ['HS256'],
+        });
 
         if (!payload?._id) {
             return next(new Error('Invalid authentication payload'));
         }
 
         const user = await Users.findById(payload._id)
-            .select('_id role accountStatus permissions')
+            .select('_id role accountStatus permissions tokenVersion')
             .lean();
 
         if (!user) {
             return next(new Error('User not found'));
+        }
+
+        const tokenVersion = payload.tokenVersion ?? 0;
+        const currentTokenVersion = user.tokenVersion ?? 0;
+
+        if (tokenVersion !== currentTokenVersion) {
+            return next(new Error('Session invalidated'));
         }
 
         if (user.accountStatus === 'disabled') {
