@@ -59,6 +59,7 @@ const generateToken = (user) => {
     return Jwt.sign(
         {
             _id: user._id,
+            tokenVersion: user.tokenVersion ?? 0,
             name: {
                 first: user.name?.first,
                 last: user.name?.last,
@@ -1475,7 +1476,9 @@ router.post('/logout', async (req, res) => {
 
         if (token && process.env.JWT_SECRET) {
             try {
-                const decoded = Jwt.verify(token, process.env.JWT_SECRET);
+                const decoded = Jwt.verify(token, process.env.JWT_SECRET, {
+                    algorithms: ['HS256'],
+                });
 
                 const io = req.app.get('io');
 

@@ -1,4 +1,5 @@
 const Jwt = require('jsonwebtoken');
+const User = require('../models/User');
 
 const AUTH_COOKIE_NAME = 'safqa_token';
 
@@ -11,7 +12,33 @@ module.exports = async (req, res, next) => {
     }
 
     try {
-        req.payload = Jwt.verify(token, process.env.JWT_SECRET);
+        const payload = Jwt.verify(token, process.env.JWT_SECRET, {
+            algorithms: ['HS256'],
+        });
+
+        if (!payload?._id) {
+            req.payload = null;
+            return next();
+        }
+
+        const user = await User.findById(payload._id)
+            .select('_id tokenVersion')
+            .lean();
+
+        if (!user) {
+            req.payload = null;
+            return next();
+        }
+
+        const tokenVersion = payload.tokenVersion ?? 0;
+        const currentTokenVersion = user.tokenVersion ?? 0;
+
+        if (tokenVersion !== currentTokenVersion) {
+            req.payload = null;
+            return next();
+        }
+
+        req.payload = payload;
 
         return next();
     } catch (error) {
