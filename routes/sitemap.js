@@ -36,6 +36,7 @@ const staticUrls = [
     { loc: '/contact', priority: '0.7', changefreq: 'monthly' },
     { loc: '/categories', priority: '0.8', changefreq: 'weekly' },
     { loc: '/discounts-and-offers', priority: '0.8', changefreq: 'daily' },
+    { loc: '/featured-ads', priority: '0.9', changefreq: 'daily' },
     { loc: '/blog', priority: '0.6', changefreq: 'weekly' },
     { loc: '/jobs', priority: '0.8', changefreq: 'weekly' },
 
