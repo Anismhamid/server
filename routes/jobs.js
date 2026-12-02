@@ -56,6 +56,7 @@ router.get('/', async (req, res) => {
 router.get('/search', async (req, res) => {
     try {
         const {
+            category,
             type,
             experienceLevel,
             salaryMin,
@@ -69,6 +70,10 @@ router.get('/search', async (req, res) => {
         } = req.query;
 
         const filter = {};
+
+        if (category) {
+            filter.category = String(category).trim();
+        }
 
         if (type) {
             filter.type = type;
