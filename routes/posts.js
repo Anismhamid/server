@@ -618,6 +618,27 @@ router.patch(
 
             await post.save();
 
+            const sellerId = post.seller ? post.seller.toString() : null;
+
+            if (!alreadyLiked && sellerId && sellerId !== userId) {
+                const io = req.app.get('io');
+
+                notifyUser(io, sellerId, {
+                    type: 'post_liked',
+                    title: 'إعجاب جديد بمنتجك ❤️',
+                    body: `أعجب أحد المستخدمين بمنتجك "${post.product_name}".`,
+                    sentBy: userId,
+                    data: {
+                        productId: String(post._id),
+                        category: post.category || '',
+                        brand: post.brand || '',
+                        productName: post.product_name || '',
+                    },
+                }).catch((error) => {
+                    console.error('[like] Seller notification failed:', error);
+                });
+            }
+
             return res.status(200).send({
                 postId: post._id,
                 liked: !alreadyLiked,
