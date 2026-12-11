@@ -4,6 +4,7 @@ const allowedOrigins = [
     'capacitor://localhost', // iOS Capacitor scheme
     'http://localhost',
     'http://localhost:5173',
+    'http://127.0.0.1:5173',
     'http://localhost:4173',
     'http://localhost:8201',
     'https://server-32bo.onrender.com',
