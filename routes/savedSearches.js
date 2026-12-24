@@ -6,6 +6,8 @@ const auth = require('../middlewares/auth');
 const { requirePermission } = require('../middlewares/userPermissions');
 
 const SavedSearch = require('../models/SavedSearch');
+const SavedSearchMatch = require('../models/SavedSearchMatch');
+const { sanitizePost } = require('../utils/marketInsights');
 
 const router = express.Router();
 
@@ -86,11 +88,117 @@ router.get('/', async (req, res) => {
             .sort({ createdAt: -1 })
             .lean();
 
-        return res.json({ savedSearches });
+        const matchStats = savedSearches.length
+            ? await SavedSearchMatch.aggregate([
+                  {
+                      $match: {
+                          savedSearch: {
+                              $in: savedSearches.map((search) => search._id),
+                          },
+                          user: new mongoose.Types.ObjectId(getUserId(req)),
+                      },
+                  },
+                  {
+                      $group: {
+                          _id: '$savedSearch',
+                          matchCount: { $sum: 1 },
+                          lastMatchedAt: { $max: '$notifiedAt' },
+                      },
+                  },
+              ])
+            : [];
+
+        const statsBySearch = new Map(
+            matchStats.map((stats) => [String(stats._id), stats]),
+        );
+
+        const enriched = savedSearches.map((search) => {
+            const stats = statsBySearch.get(String(search._id));
+            return {
+                ...search,
+                matchCount: stats ? stats.matchCount : 0,
+                lastMatchedAt: stats ? stats.lastMatchedAt : null,
+            };
+        });
+
+        return res.json({ success: true, savedSearches: enriched });
     } catch (error) {
         console.error('[saved-searches] list:', error);
         return res.status(500).json({
             message: 'Failed to load saved searches',
+        });
+    }
+});
+
+// GET /api/saved-searches/:id/matches — owner only, newest first
+router.get('/:id/matches', async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!mongoose.isValidObjectId(id)) {
+            return res.status(400).json({
+                success: false,
+                code: 'INVALID_ID',
+                message: 'Invalid search ID',
+            });
+        }
+
+        const savedSearch = await SavedSearch.findOne({
+            _id: id,
+            user: getUserId(req),
+        }).lean();
+
+        if (!savedSearch) {
+            return res.status(404).json({
+                success: false,
+                code: 'NOT_FOUND',
+                message: 'Saved search not found',
+            });
+        }
+
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const requestedLimit = parseInt(req.query.limit, 10) || 20;
+        const limit = Math.min(50, Math.max(1, requestedLimit));
+
+        const filter = { savedSearch: savedSearch._id, user: getUserId(req) };
+
+        const [matches, total] = await Promise.all([
+            SavedSearchMatch.find(filter)
+                .sort({ notifiedAt: -1, createdAt: -1 })
+                .skip((page - 1) * limit)
+                .limit(limit)
+                .populate({
+                    path: 'post',
+                    select:
+                        '_id product_name category subcategory type price description image location in_stock status featured sale discount brand model condition seller createdAt updatedAt',
+                    populate: {
+                        path: 'seller',
+                        select: '_id name slug image',
+                    },
+                })
+                .lean(),
+            SavedSearchMatch.countDocuments(filter),
+        ]);
+
+        return res.json({
+            success: true,
+            matches: matches.map((match) => ({
+                _id: match._id,
+                savedSearch: match.savedSearch,
+                post: sanitizePost(match.post),
+                notifiedAt: match.notifiedAt,
+                createdAt: match.createdAt,
+            })),
+            total,
+            page,
+            limit,
+            hasMore: page * limit < total,
+        });
+    } catch (error) {
+        console.error('[saved-searches] matches:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to load saved search matches',
         });
     }
 });
