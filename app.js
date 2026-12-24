@@ -28,6 +28,8 @@ const cookieParser = require('cookie-parser');
 const notifications = require('./routes/notifications');
 const adminNotifications = require('./routes/adminNotifications');
 const savedSearchesRouter = require('./routes/savedSearches');
+const marketInsightsRouter = require('./routes/marketInsights');
+const wantedRequestsRouter = require('./routes/wantedRequests');
 const JobSeeker = require('./routes/jobSeekers');
 
 
@@ -93,6 +95,8 @@ app.use('/api/notifications', notifications);
 app.use('/api/admin/notifications', adminNotifications);
 
 app.use('/api/saved-searches', savedSearchesRouter);
+app.use('/api/market-insights', marketInsightsRouter);
+app.use('/api/wanted-requests', wantedRequestsRouter);
 app.use('/api/app-version', appVersionRoutes);
 app.use('/api/business-info', businessInfo);
 app.use('/api/featured-ads', featuredAd);

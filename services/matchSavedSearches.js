@@ -1,16 +1,10 @@
 const SavedSearch = require('../models/SavedSearch');
 const SavedSearchMatch = require('../models/SavedSearchMatch');
 const { notifyUser } = require('./notify');
+const { normalizeText, keywordMatches } = require('../utils/marketInsights');
 
-const normalize = (value) =>
-    String(value ?? '')
-        .trim()
-        .toLocaleLowerCase()
-        .replace(/\s+/g, ' ');
-
-// تصحيح الهروب من الرموز الخاصة في البحث النصي.
-const escapeRegex = (value) =>
-    String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// تطبيع عربي/عبري/إنجليزي للمقارنة فقط (حروف، تشكيل، حالة الأحرف).
+const normalize = normalizeText;
 
 // توحيد بعض أسماء الفئات المتداولة.
 const CATEGORY_ALIASES = {
@@ -102,10 +96,9 @@ const matchesSearch = (search, post) => {
         }
     }
 
-    // 5. مطابقة الكلمة المفتاحية.
+    // 5. مطابقة الكلمات المفتاحية: كل كلمة يجب أن تظهر (AND)،
+    // بعد تطبيع عربي/عبري/إنجليزي. كلمة واحدة = نفس السلوك السابق.
     if (search.keyword) {
-        const pattern = new RegExp(escapeRegex(search.keyword), 'i');
-
         const searchableText = [
             post.product_name,
             post.description,
@@ -114,11 +107,12 @@ const matchesSearch = (search, post) => {
             post.category,
             postSubcategory,
             post.type,
+            post.location,
         ]
             .filter(Boolean)
             .join(' ');
 
-        if (!pattern.test(searchableText)) {
+        if (!keywordMatches(search.keyword, searchableText)) {
             return false;
         }
     }
