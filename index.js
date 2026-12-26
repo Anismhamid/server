@@ -14,7 +14,7 @@ const app = require('./app');
 const Users = require('./models/User');
 
 // Cors origins from .env
-const { allowedOrigins } = require('./config/allowOrigins');
+const { isAllowedOrigin } = require('./config/allowOrigins');
 
 setServers(['1.1.1.1', '8.8.8.8']);
 
@@ -32,7 +32,8 @@ const httpServer = createServer(app);
 
 const io = new Server(httpServer, {
     cors: {
-        origin: allowedOrigins,
+        origin: (origin, callback) =>
+            callback(null, isAllowedOrigin(origin)),
         methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
         credentials: true,
     },

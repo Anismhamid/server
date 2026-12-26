@@ -25,4 +25,15 @@ const allowedOrigins = [
     'exp://127.0.0.1:19000',
 ];
 
-module.exports = { allowedOrigins };
+// Vercel preview deployments of this project get a unique subdomain
+// per deployment (client-qqq1-<hash>-anismhamids-projects.vercel.app);
+// allow those exact project previews, not vercel.app in general.
+const vercelPreviewPattern =
+    /^https:\/\/client-qqq1(-[a-z0-9]+)?(-anismhamids-projects)?\.vercel\.app$/;
+
+const isAllowedOrigin = (origin) =>
+    !origin ||
+    allowedOrigins.includes(origin) ||
+    vercelPreviewPattern.test(origin);
+
+module.exports = { allowedOrigins, isAllowedOrigin };

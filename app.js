@@ -4,7 +4,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 const { limiter } = require('./middlewares/rateLimiter');
 const { logger, logToFile } = require('./utils/logger');
-const { allowedOrigins } = require('./config/allowOrigins');
+const { isAllowedOrigin } = require('./config/allowOrigins');
 const morgan = require('morgan');
 
 const users = require('./routes/users');
@@ -41,11 +41,7 @@ app.set('trust proxy', 1);
 // =======================
 const corsOptions = {
     origin: function (origin, callback) {
-        if (!origin) return callback(null, true);
-        if (
-            allowedOrigins.includes(origin) ||
-            origin === 'http://localhost:5173'
-        ) {
+        if (isAllowedOrigin(origin)) {
             callback(null, true);
         } else {
             console.log('Blocked by CORS:', origin);
