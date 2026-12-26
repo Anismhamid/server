@@ -147,6 +147,15 @@ const userSchema = new mongoose.Schema(
             select: false,
         },
 
+        // New address awaiting verification during an email change.
+        // `email` only switches once the link sent here is opened.
+        pendingEmail: {
+            type: String,
+            lowercase: true,
+            trim: true,
+            select: false,
+        },
+
         tokenVersion: {
             type: Number,
             default: 0,
