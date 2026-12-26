@@ -7,11 +7,18 @@ const { disconnect } = require('mongoose');
 router.get('/', async (req, res) => {
     try {
         const discounts = await Posts.aggregate([
-            { $match: { sale: true } },
-            { $sort: { updatedAt: 1, product_name: 1 } },
+            {
+                $match: {
+                    // Public, actually-discounted, buyable listings only.
+                    status: 'accepted',
+                    in_stock: true,
+                    sale: true,
+                    discount: { $gt: 0 },
+                },
+            },
+            { $sort: { updatedAt: -1, product_name: 1 } },
             { $limit: 40 },
         ]);
-        if (!discounts) return res.status(404).send('no pPosts on discounts');
 
         res.status(200).send(discounts);
     } catch (error) {

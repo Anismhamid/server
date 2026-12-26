@@ -22,7 +22,7 @@ module.exports = async (req, res, next) => {
         }
 
         const user = await User.findById(payload._id)
-            .select('_id tokenVersion')
+            .select('_id tokenVersion role')
             .lean();
 
         if (!user) {
@@ -39,6 +39,8 @@ module.exports = async (req, res, next) => {
         }
 
         req.payload = payload;
+        // Role from the DB, not the (possibly stale) JWT claim.
+        req.currentUser = { _id: user._id, role: user.role };
 
         return next();
     } catch (error) {

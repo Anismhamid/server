@@ -6,6 +6,7 @@ const express = require('express');
 const router = express.Router();
 const Posts = require('../models/post');
 const auth = require('../middlewares/auth');
+const optionalAuth = require('../middlewares/optionalAuth');
 const { getPostSchema } = require('../schema/postsSchema');
 const {
     requirePermission,
@@ -131,8 +132,10 @@ router.get('/related-posts/:category', async (req, res) => {
             currentPost = await Posts.findById(excludeId);
         }
 
+        // Public endpoint: only approved listings are related candidates.
         const matchStage = {
             category: categoryFormatted,
+            status: 'accepted',
         };
 
         if (excludeId) {
@@ -231,7 +234,12 @@ router.get('/related-posts/:category', async (req, res) => {
 
             { $sort: { score: -1 } },
 
-            { $limit: Number(limit) },
+            {
+                $limit: Math.min(
+                    Math.max(parseInt(limit, 10) || 4, 1),
+                    20,
+                ),
+            },
         ];
 
         const posts = await Posts.aggregate(pipeline);
@@ -267,14 +275,13 @@ router.post(
                 type,
             };
 
-            console.log('Data to validate:', dataToValidate);
-
-            console.log('Payload:', req.payload);
-
             // ============================================
-            // Validate
+            // Validate. Use Joi's sanitized `value` (unknown fields are
+            // stripped by the category schemas), never the raw body:
+            // building from raw input let clients set featured, views,
+            // likes, reviews, _id, etc.
             // ============================================
-            const { error } = await schema.validate(dataToValidate);
+            const { error, value } = schema.validate(dataToValidate);
 
             if (error) {
                 console.error('Validation error:', error.details[0]);
@@ -282,16 +289,40 @@ router.post(
                 return res.status(400).send(error.details[0].message);
             }
 
+            // The image must be one this user uploaded through the
+            // signed-upload flow (users/{userId}/...). Accepting an
+            // arbitrary publicId would let a user point a post at
+            // someone else's Cloudinary image and later delete it
+            // by deleting their own post.
+            const imagePublicId = value.image?.publicId;
+            if (
+                !value.image?.url ||
+                !imagePublicId ||
+                !imagePublicId.startsWith(`users/${req.payload._id}/`)
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'INVALID_IMAGE',
+                    message: 'A valid uploaded image is required',
+                });
+            }
+
             // ============================================
-            // Create post
+            // Create post. Server-owned fields are set here and cannot
+            // be supplied by the client.
             // ============================================
             const post = new Posts({
-                ...dataToValidate,
+                ...value,
 
                 seller: req.payload._id,
-
-                // مهم جدًا
                 status: 'pending',
+                featured: false,
+                views: 0,
+                likes: [],
+                reviews: [],
+                rejectionReason: '',
+                reviewedBy: null,
+                reviewedAt: null,
             });
 
             // ============================================
@@ -319,12 +350,9 @@ router.post(
                 );
             });
 
-            // ============================================
-            // Realtime post event
-            // ============================================
-            if (io) {
-                io.emit('product:new', post);
-            }
+            // No public realtime event here: the post is still
+            // 'pending'. 'product:new' is emitted on approval, so
+            // unmoderated listings are not pushed to every client.
 
             // ============================================
             // Response
@@ -368,8 +396,12 @@ router.get(
 );
 
 // Get spicific post by id
-router.get('/spicific/:postId', async (req, res) => {
+router.get('/spicific/:postId', optionalAuth, async (req, res) => {
     try {
+        if (!mongoose.isValidObjectId(req.params.postId)) {
+            return res.status(404).send('post not found');
+        }
+
         const post = await Posts.findById(req.params.postId)
             .populate({
                 path: 'seller',
@@ -382,6 +414,22 @@ router.get('/spicific/:postId', async (req, res) => {
 
         if (!post) {
             return res.status(404).send('post not found');
+        }
+
+        // Pending/rejected listings are not public: only the owner and
+        // Admin/Moderator may view them (e.g. preview before approval).
+        // Accepted and sold listings stay publicly viewable.
+        if (post.status !== 'accepted' && post.status !== 'sold') {
+            const requesterId = req.payload?._id?.toString();
+            const sellerId = (post.seller?._id ?? post.seller)?.toString();
+            const isOwner = requesterId && requesterId === sellerId;
+            const isAdminOrMod =
+                req.currentUser?.role === 'Admin' ||
+                req.currentUser?.role === 'Moderator';
+
+            if (!isOwner && !isAdminOrMod) {
+                return res.status(404).send('post not found');
+            }
         }
 
         res.status(200).send(post);
@@ -447,8 +495,13 @@ router.put(
                 'likes',
                 'reviews',
                 'category',
+                'type',
                 'status',
                 'featured',
+                'views',
+                'rejectionReason',
+                'reviewedBy',
+                'reviewedAt',
                 '_id',
                 '__v',
                 'createdAt',
@@ -457,6 +510,21 @@ router.put(
 
             for (const key of protectedFields) {
                 delete value[key];
+            }
+
+            // A changed image must belong to the post's seller (same
+            // signed-upload prefix as creation). An unchanged legacy
+            // publicId is left alone so old listings stay editable.
+            if (
+                value.image?.publicId &&
+                value.image.publicId !== post.image?.publicId &&
+                !value.image.publicId.startsWith(`users/${sellerId}/`)
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'INVALID_IMAGE',
+                    message: 'A valid uploaded image is required',
+                });
             }
 
             // Update the existing discriminator document
@@ -514,8 +582,16 @@ router.delete(
                     );
             }
 
-            // Safe access to image.publicId
-            if (post.image && post.image.publicId) {
+            // Only destroy Cloudinary images that belong to the post's
+            // seller; a foreign publicId (legacy/malicious data) must
+            // not let deleting this post delete someone else's image.
+            if (
+                post.image &&
+                post.image.publicId &&
+                post.image.publicId.startsWith(
+                    `users/${post.seller.toString()}/`,
+                )
+            ) {
                 try {
                     await cloudinary.uploader.destroy(post.image.publicId);
                     console.log(`Deleted image: ${post.image.publicId}`);
@@ -555,6 +631,8 @@ router.get('/:category', async (req, res) => {
         const category = req.params.category;
         const post = await Posts.find({
             category: category.charAt(0).toUpperCase() + category.slice(1),
+            // Public listing: approved posts only.
+            status: 'accepted',
         })
             .populate({
                 path: 'seller',
@@ -565,8 +643,9 @@ router.get('/:category', async (req, res) => {
                 select: 'name image slug _id',
             });
 
-        if (!post.length) return res.status(404).send(`${category} not found`);
-
+        // An empty category is a valid result, not an error: the
+        // client renders [] as its empty state, while a 404 here was
+        // shown as "check your internet connection".
         res.status(200).send(post);
     } catch (error) {
         res.status(500).send(error.message);

@@ -1,5 +1,7 @@
 const express = require('express');
 const router = express.Router();
+const crypto = require('crypto');
+const mongoose = require('mongoose');
 const User = require('../models/User');
 const Message = require('../models/Message');
 const Posts = require('../models/post');
@@ -242,10 +244,11 @@ router.delete('/push-token', auth, async (req, res) => {
 
 router.post('/', async (req, res) => {
     try {
-        // validate the body
-        const { error } = userSchema.validate(req.body, {
+        // validate the body; strip unknown fields (e.g. a client-supplied
+        // `role`) and use the sanitized value below, never raw req.body
+        const { error, value } = userSchema.validate(req.body, {
             abortEarly: false,
-            stripUnknown: false,
+            stripUnknown: true,
         });
 
         if (error) {
@@ -257,7 +260,7 @@ router.post('/', async (req, res) => {
         }
 
         // check email
-        let user = await User.findOne({ email: req.body.email }).select(
+        let user = await User.findOne({ email: value.email }).select(
             '-password',
         );
         if (user) {
@@ -265,9 +268,9 @@ router.post('/', async (req, res) => {
         }
 
         // check slug (منع race condition)
-        if (req.body.slug) {
+        if (value.slug) {
             const existingSlug = await User.findOne({
-                slug: req.body.slug,
+                slug: value.slug,
             }).select('_id');
 
             if (existingSlug) {
@@ -281,7 +284,12 @@ router.post('/', async (req, res) => {
         }
 
         user = new User({
-            ...req.body,
+            ...value,
+
+            // Always a regular client at registration; roles are only
+            // changed later by an existing Admin.
+            role: 'Client',
+            emailVerified: false,
 
             registeredAt: new Date(),
 
@@ -506,8 +514,45 @@ router.post('/google', async (req, res) => {
             );
         }
 
-        // check if user exists
-        let user = await User.findOne({ email: payload.email });
+        // Look up by Google identity first: an already-linked account
+        // is proven to belong to this Google user.
+        let user = await User.findOne({ googleId: payload.sub });
+
+        if (!user) {
+            const byEmail = await User.findOne({ email: payload.email });
+
+            if (byEmail) {
+                // An email match alone is NOT proof: password
+                // registration never verified the email, so anyone
+                // could pre-register someone else's address and wait
+                // for them to "Sign in with Google" into the
+                // attacker's account. Only auto-link when the account
+                // email was already verified; otherwise the owner must
+                // log in with their password (or reset it via email)
+                // and link Google from an authenticated session
+                // (POST /google/link).
+                if (!byEmail.emailVerified) {
+                    return sendError(
+                        res,
+                        409,
+                        'GOOGLE_LINK_REQUIRES_LOGIN',
+                        'An account with this email already exists. Log in with your password first, then link Google.',
+                    );
+                }
+
+                if (byEmail.googleId && byEmail.googleId !== payload.sub) {
+                    return sendError(
+                        res,
+                        409,
+                        'GOOGLE_ACCOUNT_MISMATCH',
+                        'This email is linked to a different Google account',
+                    );
+                }
+
+                byEmail.googleId = payload.sub;
+                user = byEmail;
+            }
+        }
 
         if (user) {
             if (
@@ -522,9 +567,7 @@ router.post('/google', async (req, res) => {
                 );
             }
 
-            if (!user.googleId) {
-                user.googleId = payload.sub;
-            }
+            user.emailVerified = true;
 
             if (!Array.isArray(user.activity)) {
                 user.activity = [];
@@ -601,7 +644,12 @@ router.post('/google', async (req, res) => {
             },
             email: payload.email,
             personalEmail: payload.email,
-            password: hashSync(payload.sub, 10),
+            // Random unknown password: the Google subject id is an
+            // identifier, not a secret, and must never work as a
+            // password for email/password login. The user can set a
+            // real password later via the reset flow.
+            password: hashSync(crypto.randomBytes(32).toString('hex'), 10),
+            emailVerified: true,
             image: {
                 url: payload.picture || '',
                 alt: `${payload.given_name || ''} ${
@@ -657,6 +705,86 @@ router.post('/google', async (req, res) => {
             res,
             500,
             'GOOGLE_AUTH_ERROR',
+            'Internal server error',
+        );
+    }
+});
+
+// ============================================================
+// LINK GOOGLE TO THE LOGGED-IN ACCOUNT
+// The authenticated session proves account ownership, and the Google
+// token proves ownership of the Google email; both must agree.
+// ============================================================
+
+router.post('/google/link', auth, async (req, res) => {
+    try {
+        const { credentialToken } = req.body;
+        if (!credentialToken) {
+            return sendError(res, 400, 'MISSING_GOOGLE_TOKEN', 'Missing token');
+        }
+
+        const payload = await verifyGoogleToken(credentialToken);
+
+        if (!payload?.sub || !payload?.email) {
+            return sendError(
+                res,
+                400,
+                'INVALID_GOOGLE_PAYLOAD',
+                'Invalid Google payload',
+            );
+        }
+
+        if (payload.email_verified !== true) {
+            return sendError(
+                res,
+                401,
+                'EMAIL_NOT_VERIFIED',
+                'Google email is not verified',
+            );
+        }
+
+        const user = await User.findById(req.payload._id);
+        if (!user) {
+            return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
+        }
+
+        if (user.email !== payload.email.toLowerCase()) {
+            return sendError(
+                res,
+                409,
+                'GOOGLE_EMAIL_MISMATCH',
+                'Google email does not match the account email',
+            );
+        }
+
+        const linkedElsewhere = await User.findOne({
+            googleId: payload.sub,
+            _id: { $ne: user._id },
+        }).select('_id');
+
+        if (linkedElsewhere) {
+            return sendError(
+                res,
+                409,
+                'GOOGLE_ALREADY_LINKED',
+                'This Google account is linked to another user',
+            );
+        }
+
+        user.googleId = payload.sub;
+        user.emailVerified = true;
+        await user.save();
+
+        return res.status(200).json({
+            success: true,
+            message: 'Google account linked successfully',
+        });
+    } catch (error) {
+        console.error('Google link error:', error);
+        return sendError(
+            res,
+            500,
+            'GOOGLE_LINK_ERROR',
             'Internal server error',
         );
     }
@@ -774,8 +902,10 @@ router.get('/customer/:slug/posts', async (req, res) => {
             return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
         }
 
+        // Public profile: approved listings only.
         const posts = await Posts.find({
             seller: user._id,
+            status: 'accepted',
         }).sort({ createdAt: -1 });
 
         return res.status(200).json({
@@ -914,11 +1044,13 @@ router.patch('/role/:userId', auth, requireRole('Admin'), async (req, res) => {
             return sendError(res, 400, 'INVALID_ROLE', 'Invalid role value');
         }
 
-        // 4. Update role
+        // 4. Update role and invalidate existing sessions, so a
+        // demoted user does not keep a token claiming the old role.
         const user = await User.findByIdAndUpdate(
             userId,
             {
                 $set: { role },
+                $inc: { tokenVersion: 1 },
             },
             {
                 new: true,
@@ -981,7 +1113,7 @@ router.patch(
             }
 
             const isAdmin = req.currentUser.role === roleType.Admin;
-            const isSelf = req.params.userId === req.currentUser._id;
+            const isSelf = req.params.userId === req.currentUser._id.toString();
 
             if (!isAdmin && !isSelf) {
                 return sendError(res, 403, 'FORBIDDEN', 'Forbidden');
@@ -1129,16 +1261,18 @@ router.patch(
     async (req, res) => {
         try {
             const { userId } = req.params;
-            const { newPassword } = req.body;
+            const { newPassword, currentPassword } = req.body;
             const isAdmin = req.currentUser.role === roleType.Admin;
-            const isSelf = req.currentUser._id === userId;
+            const isSelf = req.currentUser._id.toString() === userId;
 
-            if (!newPassword || newPassword.length < 6) {
+            // Same minimum as login/registration, so a password set
+            // here can always be used to log in.
+            if (!newPassword || newPassword.length < 8) {
                 return sendError(
                     res,
                     400,
                     'WEAK_PASSWORD',
-                    'Password must contain at least 6 characters',
+                    'Password must contain at least 8 characters',
                 );
             }
 
@@ -1156,8 +1290,31 @@ router.patch(
                 );
             }
 
+            // Changing your own password requires proving the current
+            // one, so a stolen session alone cannot lock the owner out.
+            // (Google-only accounts use the email reset flow instead.)
+            if (
+                isSelf &&
+                (!currentPassword ||
+                    !compareSync(currentPassword, user.password))
+            ) {
+                return sendError(
+                    res,
+                    403,
+                    'CURRENT_PASSWORD_MISMATCH',
+                    'Current password is incorrect',
+                );
+            }
+
             user.password = hashSync(newPassword, 10);
+            // End every other session; the current one is re-issued
+            // below when users change their own password.
+            user.tokenVersion = (user.tokenVersion ?? 0) + 1;
             await user.save();
+
+            if (isSelf) {
+                setAuthCookie(res, generateToken(user));
+            }
 
             return res.status(200).json({
                 success: true,
@@ -1187,7 +1344,7 @@ router.delete(
     async (req, res) => {
         try {
             const isAdmin = req.currentUser.role === roleType.Admin;
-            const isSelf = req.currentUser._id === req.params.userId;
+            const isSelf = req.currentUser._id.toString() === req.params.userId;
 
             if (!isAdmin && !isSelf) {
                 return sendError(
@@ -1264,7 +1421,7 @@ router.patch(
             const { status } = req.body;
 
             // authorization: self or admin
-            const isSelf = req.currentUser._id === userId;
+            const isSelf = req.currentUser._id.toString() === userId;
             const isAdmin = req.currentUser.role === roleType.Admin;
 
             if (!isSelf && !isAdmin) {
@@ -1358,16 +1515,20 @@ router.patch(
                 );
             }
 
-            const user = await User.findByIdAndUpdate(
-                userId,
-                {
-                    $set: { accountStatus },
-                },
-                {
-                    new: true,
-                    runValidators: true,
-                },
-            )
+            const update =
+                accountStatus === 'disabled'
+                    ? {
+                          $set: { accountStatus, status: false },
+                          // Invalidate every existing session; re-enabling
+                          // the account must not resurrect old tokens.
+                          $inc: { tokenVersion: 1 },
+                      }
+                    : { $set: { accountStatus } };
+
+            const user = await User.findByIdAndUpdate(userId, update, {
+                new: true,
+                runValidators: true,
+            })
                 .select('-password')
                 .lean();
 
@@ -1382,15 +1543,8 @@ router.patch(
                     userId: user._id.toString(),
                     accountStatus: user.accountStatus,
                 });
-            }
 
-            // إذا تم التعطيل → اجعله offline
-            if (accountStatus === 'disabled') {
-                await User.findByIdAndUpdate(userId, {
-                    $set: { status: false },
-                });
-
-                if (io) {
+                if (accountStatus === 'disabled') {
                     io.emit('user:statusChanged', {
                         userId: user._id.toString(),
                         status: false,
@@ -1482,9 +1636,15 @@ router.post('/logout', async (req, res) => {
 
                 const io = req.app.get('io');
 
+                // Revoke the token server-side too: clearing the
+                // cookie alone left a copied token valid for 7 days.
+                // This ends the user's sessions on all devices.
                 const user = await User.findByIdAndUpdate(
                     decoded._id,
-                    { status: false },
+                    {
+                        $set: { status: false },
+                        $inc: { tokenVersion: 1 },
+                    },
                     { new: true },
                 )
                     .select('-password')

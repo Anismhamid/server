@@ -1,6 +1,7 @@
 const Posts = require('../../models/post');
 const FeaturedAd = require('../../models/FeaturedAd');
 const Stripe = require('stripe');
+const { PROMOTION_PLANS, DAY_MS } = require('../../config/promotionPlans');
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -57,10 +58,25 @@ module.exports = async (req, res) => {
                 return res.json({ received: true });
             }
 
-            const allowedTypes = ['highlight', 'top', 'homepage'];
+            const plan = PROMOTION_PLANS[type];
 
-            if (!allowedTypes.includes(type)) {
+            if (!plan) {
                 console.error('❌ Invalid promotion type:', type);
+
+                return res.json({ received: true });
+            }
+
+            // The amount actually paid must match the server-side plan
+            // price; metadata alone is never trusted.
+            if (
+                session.currency !== 'ils' ||
+                session.amount_total !== plan.price * 100
+            ) {
+                console.error(
+                    '❌ Amount/currency mismatch:',
+                    session.amount_total,
+                    session.currency,
+                );
 
                 return res.json({ received: true });
             }
@@ -74,8 +90,14 @@ module.exports = async (req, res) => {
                 return res.json({ received: true });
             }
 
-            if (end <= start) {
-                console.error('❌ End date must be after start date');
+            // Duration is capped at the plan length, whatever the
+            // metadata says (protects against sessions created before
+            // server-side durations, or tampered metadata).
+            if (
+                end <= start ||
+                end.getTime() - start.getTime() > plan.days * DAY_MS
+            ) {
+                console.error('❌ Promotion duration exceeds plan');
 
                 return res.json({ received: true });
             }
@@ -87,6 +109,18 @@ module.exports = async (req, res) => {
 
             if (!listing) {
                 console.error('❌ Listing not found:', listingId);
+
+                return res.json({ received: true });
+            }
+
+            if (listing.seller.toString() !== userId.toString()) {
+                console.error('❌ Buyer is not the listing owner');
+
+                return res.json({ received: true });
+            }
+
+            if (listing.status !== 'accepted') {
+                console.error('❌ Listing is not approved');
 
                 return res.json({ received: true });
             }
@@ -160,6 +194,39 @@ module.exports = async (req, res) => {
                 throw err;
             } finally {
                 await dbSession.endSession();
+            }
+        } else if (
+            event.type === 'charge.refunded' ||
+            event.type === 'charge.dispute.created'
+        ) {
+            // A refunded/disputed promotion must not stay active.
+            const paymentIntentId = event.data.object.payment_intent;
+
+            if (paymentIntentId) {
+                const ad = await FeaturedAd.findOneAndUpdate(
+                    { stripePaymentIntentId: paymentIntentId },
+                    { $set: { isActive: false, paid: false } },
+                    { new: true },
+                );
+
+                if (ad) {
+                    const otherActive = await FeaturedAd.exists({
+                        listingId: ad.listingId,
+                        isActive: true,
+                        endDate: { $gte: new Date() },
+                    });
+
+                    if (!otherActive) {
+                        await Posts.findByIdAndUpdate(ad.listingId, {
+                            $set: { featured: false },
+                        });
+                    }
+
+                    console.log(
+                        '↩️ Promotion deactivated after refund/dispute:',
+                        ad._id,
+                    );
+                }
             }
         } else if (event.type === 'payment_intent.succeeded') {
 
