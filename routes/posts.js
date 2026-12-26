@@ -366,6 +366,39 @@ router.post(
     },
 );
 
+// The signed-in seller's own listings in every state (pending,
+// accepted, rejected, sold), so they can track moderation. Public
+// profile/category reads stay accepted-only. Registered before
+// '/:category' so "me" is not treated as a category name.
+router.get('/me', auth, async (req, res) => {
+    try {
+        const posts = await Posts.find({ seller: req.payload._id })
+            .populate({
+                path: 'seller',
+                select: 'name image slug _id',
+            })
+            .populate({
+                path: 'reviews.user',
+                select: 'name image slug _id',
+            })
+            .sort({ createdAt: -1 })
+            .lean();
+
+        return res.status(200).json({
+            success: true,
+            count: posts.length,
+            posts,
+        });
+    } catch (error) {
+        console.error('Failed to fetch own posts:', error);
+
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to fetch your posts',
+        });
+    }
+});
+
 router.get(
     '/pending',
     auth,
