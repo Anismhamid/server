@@ -31,74 +31,83 @@ const forgotPassword = async (req, res) => {
             return res.status(200).json(genericResponse);
         }
 
-        const rawToken = crypto.randomBytes(32).toString('hex');
+        // A mail/config failure must not 500 or reveal that the
+        // account exists: log it server-side and still answer with
+        // the generic response. The token is only saved after the
+        // email is sent, so a failed send leaves no live reset link.
+        try {
+            const rawToken = crypto.randomBytes(32).toString('hex');
 
-        const hashedToken = crypto
-            .createHash('sha256')
-            .update(rawToken)
-            .digest('hex');
+            const hashedToken = crypto
+                .createHash('sha256')
+                .update(rawToken)
+                .digest('hex');
 
-        const resetExpires = new Date(
-            Date.now() + RESET_TOKEN_TTL_MS,
-        );
+            const resetExpires = new Date(
+                Date.now() + RESET_TOKEN_TTL_MS,
+            );
 
-        if (!process.env.CLIENT_URL) {
-            throw new Error('CLIENT_URL is missing');
+            if (!process.env.CLIENT_URL) {
+                throw new Error('CLIENT_URL is missing');
+            }
+
+            const resetUrl =
+                `${process.env.CLIENT_URL}/reset-password/${rawToken}` +
+                `?email=${encodeURIComponent(normalizedEmail)}`;
+
+            // إرسال البريد أولاً
+            await sendEmail({
+                to: normalizedEmail,
+                subject: 'إعادة تعيين كلمة السر - صفقة',
+                html: `
+                    <div
+                        dir="rtl"
+                        style="font-family:sans-serif;line-height:1.6;"
+                    >
+                        <h2>إعادة تعيين كلمة السر</h2>
+
+                        <p>
+                            وصلنا طلب لإعادة تعيين كلمة السر لحسابك بصفقة.
+                        </p>
+
+                        <p>
+                            اضغط على الرابط التالي
+                            (صالح لمدة 15 دقيقة فقط):
+                        </p>
+
+                        <p>
+                            <a
+                                href="${resetUrl}"
+                                style="
+                                    display:inline-block;
+                                    background:#0288D1;
+                                    color:#fff;
+                                    padding:10px 20px;
+                                    border-radius:8px;
+                                    text-decoration:none;
+                                "
+                            >
+                                إعادة تعيين كلمة السر
+                            </a>
+                        </p>
+
+                        <p>
+                            إذا ما كنت أنت طلبت هيدا،
+                            تجاهل هالرسالة ولا شي رح يتغير.
+                        </p>
+                    </div>
+                `,
+            });
+
+            // نحفظ الـtoken فقط بعد نجاح إرسال البريد
+            user.resetPasswordToken = hashedToken;
+            user.resetPasswordExpires = resetExpires;
+
+            await user.save();
+
+        } catch (mailError) {
+            console.error('❌ forgotPassword mail error:', mailError);
         }
-
-        const resetUrl =
-            `${process.env.CLIENT_URL}/reset-password/${rawToken}` +
-            `?email=${encodeURIComponent(normalizedEmail)}`;
-
-        // إرسال البريد أولاً
-        await sendEmail({
-            to: normalizedEmail,
-            subject: 'إعادة تعيين كلمة السر - صفقة',
-            html: `
-                <div
-                    dir="rtl"
-                    style="font-family:sans-serif;line-height:1.6;"
-                >
-                    <h2>إعادة تعيين كلمة السر</h2>
-
-                    <p>
-                        وصلنا طلب لإعادة تعيين كلمة السر لحسابك بصفقة.
-                    </p>
-
-                    <p>
-                        اضغط على الرابط التالي
-                        (صالح لمدة 15 دقيقة فقط):
-                    </p>
-
-                    <p>
-                        <a
-                            href="${resetUrl}"
-                            style="
-                                display:inline-block;
-                                background:#0288D1;
-                                color:#fff;
-                                padding:10px 20px;
-                                border-radius:8px;
-                                text-decoration:none;
-                            "
-                        >
-                            إعادة تعيين كلمة السر
-                        </a>
-                    </p>
-
-                    <p>
-                        إذا ما كنت أنت طلبت هيدا،
-                        تجاهل هالرسالة ولا شي رح يتغير.
-                    </p>
-                </div>
-            `,
-        });
-
-        // نحفظ الـtoken فقط بعد نجاح إرسال البريد
-        user.resetPasswordToken = hashedToken;
-        user.resetPasswordExpires = resetExpires;
-
-        await user.save();
 
         return res.status(200).json(genericResponse);
     } catch (error) {

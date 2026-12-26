@@ -3,6 +3,12 @@
 // (25, 465, 587) عالخطط المجانية من 26 سبتمبر 2025
 
 const sendEmail = async ({ to, subject, html }) => {
+    if (!process.env.BREVO_API_KEY || !process.env.EMAIL_FROM) {
+        throw new Error(
+            'Email is not configured: BREVO_API_KEY and EMAIL_FROM must be set',
+        );
+    }
+
     const response = await fetch('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
         headers: {
