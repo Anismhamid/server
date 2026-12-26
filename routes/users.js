@@ -149,7 +149,16 @@ router.post(
     forgotPasswordLimiter,
     resendVerification,
 );
-router.post('/change-email', auth, forgotPasswordLimiter, changeEmail);
+// Account email is fixed by policy: users cannot change it.
+// (Recovery/contact email below may differ and is verified.)
+router.post('/change-email', auth, (req, res) =>
+    sendError(
+        res,
+        403,
+        'EMAIL_CHANGE_DISABLED',
+        'لا يمكن تغيير بريد الحساب الإلكتروني',
+    ),
+);
 router.post(
     '/recovery-email',
     auth,
