@@ -36,6 +36,7 @@ const {
     verifyEmail,
     resendVerification,
     changeEmail,
+    setRecoveryEmail,
 } = require('../controllers/authController');
 
 // ============================================================
@@ -149,6 +150,106 @@ router.post(
     resendVerification,
 );
 router.post('/change-email', auth, forgotPasswordLimiter, changeEmail);
+router.post(
+    '/recovery-email',
+    auth,
+    forgotPasswordLimiter,
+    setRecoveryEmail,
+);
+
+// ============================================================
+// ACCOUNT SETTINGS (privacy + notification preferences)
+// ============================================================
+
+router.patch('/me/settings', auth, async (req, res) => {
+    try {
+        const user = await User.findById(req.payload._id);
+        if (!user) {
+            return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
+        }
+
+        const privacyKeys = ['showPhoneOnProfile', 'showEmailOnProfile'];
+        const notificationKeys = [
+            'emailMessages',
+            'emailOffers',
+            'emailPromotions',
+        ];
+
+        user.privacy = user.privacy || {};
+        user.notificationPreferences = user.notificationPreferences || {};
+
+        for (const key of privacyKeys) {
+            if (typeof req.body?.privacy?.[key] === 'boolean') {
+                user.privacy[key] = req.body.privacy[key];
+            }
+        }
+        for (const key of notificationKeys) {
+            if (
+                typeof req.body?.notificationPreferences?.[key] === 'boolean'
+            ) {
+                user.notificationPreferences[key] =
+                    req.body.notificationPreferences[key];
+            }
+        }
+
+        await user.save();
+
+        return res.status(200).json({
+            success: true,
+            privacy: user.privacy,
+            notificationPreferences: user.notificationPreferences,
+        });
+    } catch (error) {
+        console.error('Update settings error:', error);
+        return sendError(res, 500, 'SETTINGS_ERROR', 'Internal server error');
+    }
+});
+
+// ============================================================
+// DATA EXPORT (the user's own data, JSON download)
+// ============================================================
+
+router.get('/me/export', auth, async (req, res) => {
+    try {
+        const userId = req.payload._id;
+        const [user, posts, messages] = await Promise.all([
+            User.findById(userId).select('-password').lean(),
+            Posts.find({ seller: userId }).lean(),
+            Message.find({
+                $or: [{ from: userId }, { to: userId }],
+            })
+                .sort({ createdAt: -1 })
+                .limit(1000)
+                .lean(),
+        ]);
+
+        if (!user) {
+            return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
+        }
+
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader(
+            'Content-Disposition',
+            'attachment; filename="safqa-my-data.json"',
+        );
+
+        return res.status(200).send(
+            JSON.stringify(
+                {
+                    exportedAt: new Date().toISOString(),
+                    account: user,
+                    listings: posts,
+                    messages,
+                },
+                null,
+                2,
+            ),
+        );
+    } catch (error) {
+        console.error('Export data error:', error);
+        return sendError(res, 500, 'EXPORT_ERROR', 'Internal server error');
+    }
+});
 
 // ============================================================
 // PUSH TOKENS
@@ -897,10 +998,17 @@ router.get('/customer/:slug', async (req, res) => {
     try {
         const { slug } = req.params;
 
-        const user = await User.findOne({ slug }).select('_id name slug image role status createdAt');
-        if (!user) {
+        const found = await User.findOne({ slug })
+            .select('_id name slug image role status createdAt phone email privacy')
+            .lean();
+        if (!found) {
             return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
         }
+
+        // Phone/email are only public when the owner opted in.
+        const { phone, email, privacy, ...user } = found;
+        if (privacy?.showPhoneOnProfile) user.phone = phone;
+        if (privacy?.showEmailOnProfile) user.email = email;
 
         return res.status(200).send(user);
     } catch (error) {

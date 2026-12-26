@@ -156,6 +156,48 @@ const userSchema = new mongoose.Schema(
             select: false,
         },
 
+        // Optional recovery/contact address. May differ from the
+        // account email; it only receives password-reset mail after
+        // its own verification link is opened.
+        recoveryEmail: {
+            type: String,
+            lowercase: true,
+            trim: true,
+            default: '',
+        },
+        recoveryEmailVerified: {
+            type: Boolean,
+            default: false,
+        },
+        pendingRecoveryEmail: {
+            type: String,
+            lowercase: true,
+            trim: true,
+            select: false,
+        },
+        recoveryVerificationToken: {
+            type: String,
+            select: false,
+        },
+        recoveryVerificationExpires: {
+            type: Date,
+            select: false,
+        },
+
+        privacy: {
+            showPhoneOnProfile: { type: Boolean, default: false },
+            showEmailOnProfile: { type: Boolean, default: false },
+        },
+
+        notificationPreferences: {
+            emailMessages: { type: Boolean, default: true },
+            emailOffers: { type: Boolean, default: true },
+            // Marketing mail requires explicit opt-in (Israeli
+            // anti-spam law, Communications Law s.30A): default off,
+            // only turned on by the user in settings.
+            emailPromotions: { type: Boolean, default: false },
+        },
+
         tokenVersion: {
             type: Number,
             default: 0,
