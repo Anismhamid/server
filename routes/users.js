@@ -701,6 +701,13 @@ router.post('/google', async (req, res) => {
 
             user.emailVerified = true;
 
+            // A Google-verified address counts as a verified
+            // recovery email, so reset mail goes there.
+            if (!user.recoveryEmailVerified) {
+                user.recoveryEmail = payload.email.toLowerCase();
+                user.recoveryEmailVerified = true;
+            }
+
             if (!Array.isArray(user.activity)) {
                 user.activity = [];
             }
@@ -776,6 +783,8 @@ router.post('/google', async (req, res) => {
             },
             email: payload.email,
             personalEmail: payload.email,
+            recoveryEmail: payload.email.toLowerCase(),
+            recoveryEmailVerified: true,
             // Random unknown password: the Google subject id is an
             // identifier, not a secret, and must never work as a
             // password for email/password login. The user can set a
@@ -905,6 +914,10 @@ router.post('/google/link', auth, async (req, res) => {
 
         user.googleId = payload.sub;
         user.emailVerified = true;
+        if (!user.recoveryEmailVerified) {
+            user.recoveryEmail = payload.email.toLowerCase();
+            user.recoveryEmailVerified = true;
+        }
         await user.save();
 
         return res.status(200).json({
