@@ -178,7 +178,7 @@ const VERIFICATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 ساعة
 // Sends a verification link to the account email. Throws on mail or
 // configuration failure; callers decide whether that is fatal (it is
 // not at registration: the account exists and can resend later).
-const sendVerificationEmail = async (user) => {
+const sendVerificationEmail = async (user, targetEmail = user.email) => {
     const rawToken = crypto.randomBytes(32).toString('hex');
     const hashedToken = crypto
         .createHash('sha256')
@@ -191,10 +191,10 @@ const sendVerificationEmail = async (user) => {
 
     const verifyUrl =
         `${process.env.CLIENT_URL}/verify-email/${rawToken}` +
-        `?email=${encodeURIComponent(user.email)}`;
+        `?email=${encodeURIComponent(targetEmail)}`;
 
     await sendEmail({
-        to: user.email,
+        to: targetEmail,
         subject: 'تأكيد بريدك الإلكتروني - صفقة',
         html: `
             <div dir="rtl" style="font-family:sans-serif;line-height:1.6;">
@@ -234,15 +234,38 @@ const verifyEmail = async (req, res) => {
             .digest('hex');
 
         const user = await User.findOne({
-            email: normalizedEmail,
+            $or: [
+                { email: normalizedEmail },
+                { pendingEmail: normalizedEmail },
+            ],
             emailVerificationToken: hashedToken,
             emailVerificationExpires: { $gt: new Date() },
-        });
+        }).select('+pendingEmail');
 
         if (!user) {
             return res.status(400).json({
                 message: 'Invalid or expired verification link',
             });
+        }
+
+        // Email change: the pending address becomes the account
+        // email only now that its ownership is proven.
+        if (user.pendingEmail && user.pendingEmail === normalizedEmail) {
+            const taken = await User.findOne({
+                email: normalizedEmail,
+                _id: { $ne: user._id },
+            }).select('_id');
+            if (taken) {
+                return res.status(409).json({
+                    message: 'هذا البريد مسجل لحساب آخر',
+                });
+            }
+            user.email = normalizedEmail;
+            user.personalEmail = normalizedEmail;
+            user.pendingEmail = undefined;
+            // A Google link tied to the old address no longer proves
+            // ownership of the new one.
+            user.googleId = undefined;
         }
 
         user.emailVerified = true;
@@ -292,10 +315,80 @@ const resendVerification = async (req, res) => {
     }
 };
 
+const changeEmail = async (req, res) => {
+    try {
+        const newEmail = req.body?.newEmail?.trim().toLowerCase();
+        const currentPassword = req.body?.currentPassword;
+
+        if (!newEmail || !/^\S+@\S+\.\S+$/.test(newEmail)) {
+            return res.status(400).json({
+                message: 'أدخل بريداً إلكترونياً صحيحاً',
+            });
+        }
+
+        const user = await User.findById(req.payload._id).select(
+            '+password +pendingEmail',
+        );
+        if (!user) {
+            return res.status(404).json({ message: 'User not found' });
+        }
+
+        if (newEmail === user.email) {
+            return res.status(400).json({
+                message: 'هذا هو بريدك الحالي أصلاً',
+            });
+        }
+
+        // Changing the login/recovery address requires proving the
+        // current password, so a hijacked session alone cannot move
+        // the account to an attacker's inbox.
+        const passwordOk =
+            currentPassword &&
+            (await bcrypt.compare(currentPassword, user.password));
+        if (!passwordOk) {
+            return res.status(401).json({
+                message: 'كلمة السر الحالية غير صحيحة',
+            });
+        }
+
+        const taken = await User.findOne({
+            email: newEmail,
+            _id: { $ne: user._id },
+        }).select('_id');
+        if (taken) {
+            return res.status(409).json({
+                message: 'هذا البريد مسجل لحساب آخر',
+            });
+        }
+
+        user.pendingEmail = newEmail;
+        await user.save();
+
+        try {
+            await sendVerificationEmail(user, newEmail);
+        } catch (mailError) {
+            console.error('❌ changeEmail mail error:', mailError);
+            return res.status(502).json({
+                message:
+                    'تعذّر إرسال رسالة التأكيد إلى البريد الجديد حالياً، حاول مرة ثانية بعد قليل',
+            });
+        }
+
+        return res.status(200).json({
+            message:
+                'أرسلنا رابط تأكيد إلى بريدك الجديد. افتحه ليصبح بريد حسابك، وحتى ذلك يبقى بريدك الحالي كما هو.',
+        });
+    } catch (error) {
+        console.error('❌ changeEmail error:', error);
+        return res.status(500).json({ message: 'Something went wrong' });
+    }
+};
+
 module.exports = {
     forgotPassword,
     resetPassword,
     sendVerificationEmail,
     verifyEmail,
     resendVerification,
+    changeEmail,
 };

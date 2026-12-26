@@ -35,6 +35,7 @@ const {
     sendVerificationEmail,
     verifyEmail,
     resendVerification,
+    changeEmail,
 } = require('../controllers/authController');
 
 // ============================================================
@@ -147,6 +148,7 @@ router.post(
     forgotPasswordLimiter,
     resendVerification,
 );
+router.post('/change-email', auth, forgotPasswordLimiter, changeEmail);
 
 // ============================================================
 // PUSH TOKENS
