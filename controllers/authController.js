@@ -22,8 +22,15 @@ const forgotPassword = async (req, res) => {
                 'إذا كان هيدا الإيميل مسجل عنا، رح توصلك رسالة فيها رابط إعادة التعيين',
         };
 
+        // Accept the account email or a verified recovery email.
         const user = await User.findOne({
-            email: normalizedEmail,
+            $or: [
+                { email: normalizedEmail },
+                {
+                    recoveryEmail: normalizedEmail,
+                    recoveryEmailVerified: true,
+                },
+            ],
         });
 
         // لا نكشف إذا الإيميل موجود أم لا
@@ -53,11 +60,23 @@ const forgotPassword = async (req, res) => {
 
             const resetUrl =
                 `${process.env.CLIENT_URL}/reset-password/${rawToken}` +
-                `?email=${encodeURIComponent(normalizedEmail)}`;
+                `?email=${encodeURIComponent(user.email)}`;
 
-            // إرسال البريد أولاً
-            await sendEmail({
-                to: normalizedEmail,
+            // إرسال البريد أولاً — لبريد الحساب، وللبريد الاسترداد
+            // المؤكد أيضاً إذا كان مختلفاً
+            const recipients = [
+                ...new Set(
+                    [
+                        user.email,
+                        user.recoveryEmailVerified
+                            ? user.recoveryEmail
+                            : null,
+                    ].filter(Boolean),
+                ),
+            ];
+            for (const recipient of recipients) {
+                await sendEmail({
+                    to: recipient,
                 subject: 'إعادة تعيين كلمة السر - صفقة',
                 html: `
                     <div
@@ -97,7 +116,8 @@ const forgotPassword = async (req, res) => {
                         </p>
                     </div>
                 `,
-            });
+                });
+            }
 
             // نحفظ الـtoken فقط بعد نجاح إرسال البريد
             user.resetPasswordToken = hashedToken;
@@ -178,7 +198,7 @@ const VERIFICATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 ساعة
 // Sends a verification link to the account email. Throws on mail or
 // configuration failure; callers decide whether that is fatal (it is
 // not at registration: the account exists and can resend later).
-const sendVerificationEmail = async (user, targetEmail = user.email) => {
+const sendVerificationEmail = async (user, targetEmail = user.email, purpose = 'account') => {
     const rawToken = crypto.randomBytes(32).toString('hex');
     const hashedToken = crypto
         .createHash('sha256')
@@ -191,7 +211,8 @@ const sendVerificationEmail = async (user, targetEmail = user.email) => {
 
     const verifyUrl =
         `${process.env.CLIENT_URL}/verify-email/${rawToken}` +
-        `?email=${encodeURIComponent(targetEmail)}`;
+        `?email=${encodeURIComponent(targetEmail)}` +
+        (purpose === 'recovery' ? '&purpose=recovery' : '');
 
     await sendEmail({
         to: targetEmail,
@@ -212,10 +233,17 @@ const sendVerificationEmail = async (user, targetEmail = user.email) => {
     });
 
     // Save the token only after the email went out.
-    user.emailVerificationToken = hashedToken;
-    user.emailVerificationExpires = new Date(
-        Date.now() + VERIFICATION_TOKEN_TTL_MS,
-    );
+    if (purpose === 'recovery') {
+        user.recoveryVerificationToken = hashedToken;
+        user.recoveryVerificationExpires = new Date(
+            Date.now() + VERIFICATION_TOKEN_TTL_MS,
+        );
+    } else {
+        user.emailVerificationToken = hashedToken;
+        user.emailVerificationExpires = new Date(
+            Date.now() + VERIFICATION_TOKEN_TTL_MS,
+        );
+    }
     await user.save();
 };
 
@@ -232,6 +260,31 @@ const verifyEmail = async (req, res) => {
             .createHash('sha256')
             .update(token)
             .digest('hex');
+
+        if (req.body?.purpose === 'recovery') {
+            const recoveryUser = await User.findOne({
+                pendingRecoveryEmail: normalizedEmail,
+                recoveryVerificationToken: hashedToken,
+                recoveryVerificationExpires: { $gt: new Date() },
+            }).select('+pendingRecoveryEmail');
+
+            if (!recoveryUser) {
+                return res.status(400).json({
+                    message: 'Invalid or expired verification link',
+                });
+            }
+
+            recoveryUser.recoveryEmail = normalizedEmail;
+            recoveryUser.recoveryEmailVerified = true;
+            recoveryUser.pendingRecoveryEmail = undefined;
+            recoveryUser.recoveryVerificationToken = undefined;
+            recoveryUser.recoveryVerificationExpires = undefined;
+            await recoveryUser.save();
+
+            return res.status(200).json({
+                message: 'تم تأكيد بريد الاسترداد بنجاح',
+            });
+        }
 
         const user = await User.findOne({
             $or: [
@@ -384,6 +437,58 @@ const changeEmail = async (req, res) => {
     }
 };
 
+const setRecoveryEmail = async (req, res) => {
+    try {
+        const recoveryEmail = req.body?.recoveryEmail?.trim().toLowerCase();
+
+        if (!recoveryEmail || !/^\S+@\S+\.\S+$/.test(recoveryEmail)) {
+            return res.status(400).json({
+                message: 'أدخل بريداً إلكترونياً صحيحاً',
+            });
+        }
+
+        const user = await User.findById(req.payload._id).select(
+            '+pendingRecoveryEmail',
+        );
+        if (!user) {
+            return res.status(404).json({ message: 'User not found' });
+        }
+
+        // Same address as a verified account email needs no second
+        // verification round.
+        if (recoveryEmail === user.email && user.emailVerified) {
+            user.recoveryEmail = recoveryEmail;
+            user.recoveryEmailVerified = true;
+            user.pendingRecoveryEmail = undefined;
+            await user.save();
+            return res.status(200).json({
+                message: 'تم حفظ بريد الاسترداد وتأكيده',
+            });
+        }
+
+        user.pendingRecoveryEmail = recoveryEmail;
+        await user.save();
+
+        try {
+            await sendVerificationEmail(user, recoveryEmail, 'recovery');
+        } catch (mailError) {
+            console.error('❌ setRecoveryEmail mail error:', mailError);
+            return res.status(502).json({
+                message:
+                    'تعذّر إرسال رسالة التأكيد إلى بريد الاسترداد حالياً، حاول مرة ثانية بعد قليل',
+            });
+        }
+
+        return res.status(200).json({
+            message:
+                'أرسلنا رابط تأكيد إلى بريد الاسترداد. افتحه ليصبح بإمكانك استعادة حسابك من خلاله.',
+        });
+    } catch (error) {
+        console.error('❌ setRecoveryEmail error:', error);
+        return res.status(500).json({ message: 'Something went wrong' });
+    }
+};
+
 module.exports = {
     forgotPassword,
     resetPassword,
@@ -391,4 +496,5 @@ module.exports = {
     verifyEmail,
     resendVerification,
     changeEmail,
+    setRecoveryEmail,
 };
