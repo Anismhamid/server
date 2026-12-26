@@ -32,6 +32,9 @@ const {
 const {
     forgotPassword,
     resetPassword,
+    sendVerificationEmail,
+    verifyEmail,
+    resendVerification,
 } = require('../controllers/authController');
 
 // ============================================================
@@ -137,6 +140,13 @@ const loginLimiter = rateLimit({
 
 router.post('/forgot-password', forgotPasswordLimiter, forgotPassword);
 router.post('/reset-password/:token', resetPassword);
+router.post('/verify-email/:token', verifyEmail);
+router.post(
+    '/resend-verification',
+    auth,
+    forgotPasswordLimiter,
+    resendVerification,
+);
 
 // ============================================================
 // PUSH TOKENS
@@ -285,6 +295,7 @@ router.post('/', async (req, res) => {
 
         user = new User({
             ...value,
+            personalEmail: value.personalEmail || value.email,
 
             // Always a regular client at registration; roles are only
             // changed later by an existing Admin.
@@ -311,6 +322,15 @@ router.post('/', async (req, res) => {
         user.password = hashSync(user.password, salt);
 
         await user.save();
+
+        // Email verification link (required before posting). A mail
+        // failure must not fail registration: the user can resend
+        // from their account.
+        try {
+            await sendVerificationEmail(user);
+        } catch (mailError) {
+            console.error('Verification email failed:', mailError);
+        }
 
         // socket
         const io = req.app.get('io');

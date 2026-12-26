@@ -137,6 +137,16 @@ const userSchema = new mongoose.Schema(
             select: false,
         },
 
+        emailVerificationToken: {
+            type: String,
+            select: false,
+        },
+
+        emailVerificationExpires: {
+            type: Date,
+            select: false,
+        },
+
         tokenVersion: {
             type: Number,
             default: 0,

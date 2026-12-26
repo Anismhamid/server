@@ -24,7 +24,7 @@ module.exports = async (req, res, next) => {
         }
 
         const user = await User.findById(payload._id)
-            .select('_id tokenVersion role accountStatus permissions')
+            .select('_id tokenVersion role accountStatus permissions emailVerified')
             .lean();
 
         if (!user) {

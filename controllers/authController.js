@@ -173,7 +173,129 @@ const resetPassword = async (req, res) => {
     }
 };
 
+const VERIFICATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 ساعة
+
+// Sends a verification link to the account email. Throws on mail or
+// configuration failure; callers decide whether that is fatal (it is
+// not at registration: the account exists and can resend later).
+const sendVerificationEmail = async (user) => {
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const hashedToken = crypto
+        .createHash('sha256')
+        .update(rawToken)
+        .digest('hex');
+
+    if (!process.env.CLIENT_URL) {
+        throw new Error('CLIENT_URL is missing');
+    }
+
+    const verifyUrl =
+        `${process.env.CLIENT_URL}/verify-email/${rawToken}` +
+        `?email=${encodeURIComponent(user.email)}`;
+
+    await sendEmail({
+        to: user.email,
+        subject: 'تأكيد بريدك الإلكتروني - صفقة',
+        html: `
+            <div dir="rtl" style="font-family:sans-serif;line-height:1.6;">
+                <h2>أهلاً بك في صفقة</h2>
+                <p>للتأكد أن هذا بريدك الحقيقي، اضغط الرابط التالي (صالح لمدة 24 ساعة):</p>
+                <p>
+                    <a href="${verifyUrl}" style="display:inline-block;background:#0288D1;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none;">
+                        تأكيد البريد الإلكتروني
+                    </a>
+                </p>
+                <p>تأكيد البريد مطلوب قبل نشر الإعلانات، ويتيح لك استعادة كلمة السر إذا نسيتها.</p>
+                <p>إذا ما كنت أنت من أنشأ الحساب، تجاهل هالرسالة.</p>
+            </div>
+        `,
+    });
+
+    // Save the token only after the email went out.
+    user.emailVerificationToken = hashedToken;
+    user.emailVerificationExpires = new Date(
+        Date.now() + VERIFICATION_TOKEN_TTL_MS,
+    );
+    await user.save();
+};
+
+const verifyEmail = async (req, res) => {
+    try {
+        const { token } = req.params;
+        const normalizedEmail = req.body?.email?.trim().toLowerCase();
+
+        if (!normalizedEmail) {
+            return res.status(400).json({ message: 'Email is required' });
+        }
+
+        const hashedToken = crypto
+            .createHash('sha256')
+            .update(token)
+            .digest('hex');
+
+        const user = await User.findOne({
+            email: normalizedEmail,
+            emailVerificationToken: hashedToken,
+            emailVerificationExpires: { $gt: new Date() },
+        });
+
+        if (!user) {
+            return res.status(400).json({
+                message: 'Invalid or expired verification link',
+            });
+        }
+
+        user.emailVerified = true;
+        user.emailVerificationToken = undefined;
+        user.emailVerificationExpires = undefined;
+        await user.save();
+
+        return res.status(200).json({
+            message: 'تم تأكيد بريدك الإلكتروني بنجاح',
+        });
+    } catch (error) {
+        console.error('❌ verifyEmail error:', error);
+        return res.status(500).json({ message: 'Something went wrong' });
+    }
+};
+
+const resendVerification = async (req, res) => {
+    try {
+        const user = await User.findById(req.payload._id);
+
+        if (!user) {
+            return res.status(404).json({ message: 'User not found' });
+        }
+
+        if (user.emailVerified) {
+            return res.status(200).json({
+                message: 'بريدك الإلكتروني مؤكد أصلاً',
+            });
+        }
+
+        try {
+            await sendVerificationEmail(user);
+        } catch (mailError) {
+            console.error('❌ resendVerification mail error:', mailError);
+            return res.status(502).json({
+                message:
+                    'تعذّر إرسال رسالة التأكيد حالياً، حاول مرة ثانية بعد قليل',
+            });
+        }
+
+        return res.status(200).json({
+            message: 'أرسلنا رابط التأكيد إلى بريدك الإلكتروني',
+        });
+    } catch (error) {
+        console.error('❌ resendVerification error:', error);
+        return res.status(500).json({ message: 'Something went wrong' });
+    }
+};
+
 module.exports = {
     forgotPassword,
     resetPassword,
+    sendVerificationEmail,
+    verifyEmail,
+    resendVerification,
 };
