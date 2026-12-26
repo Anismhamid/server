@@ -62,17 +62,12 @@ const forgotPassword = async (req, res) => {
                 `${process.env.CLIENT_URL}/reset-password/${rawToken}` +
                 `?email=${encodeURIComponent(user.email)}`;
 
-            // إرسال البريد أولاً — لبريد الحساب، وللبريد الاسترداد
-            // المؤكد أيضاً إذا كان مختلفاً
+            // إرسال البريد أولاً — لبريد الاسترداد المؤكد فقط إذا
+            // وُجد، وإلا لبريد الحساب
             const recipients = [
-                ...new Set(
-                    [
-                        user.email,
-                        user.recoveryEmailVerified
-                            ? user.recoveryEmail
-                            : null,
-                    ].filter(Boolean),
-                ),
+                user.recoveryEmailVerified && user.recoveryEmail
+                    ? user.recoveryEmail
+                    : user.email,
             ];
             for (const recipient of recipients) {
                 await sendEmail({
