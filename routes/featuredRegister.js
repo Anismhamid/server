@@ -4,10 +4,11 @@ const express = require('express');
 const router = express.Router();
 const Stripe = require('stripe');
 
+const mongoose = require('mongoose');
 const FeaturedAd = require('../models/FeaturedAd');
 const Posts = require('../models/post');
 const auth = require('../middlewares/auth');
-const cron = require('node-cron');
+const { PROMOTION_PLANS, DAY_MS } = require('../config/promotionPlans');
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -20,7 +21,7 @@ const getAdsByPriority = async (typeFilter, categoryFilter = null) => {
         endDate: { $gte: new Date() },
     }).populate({
         path: 'listingId',
-        select: 'product_name category location price image seller sale discount in_stock brand',
+        select: 'product_name category location price image seller sale discount in_stock brand status',
     });
 
     const priority = { homepage: 3, top: 2, highlight: 1 };
@@ -28,6 +29,14 @@ const getAdsByPriority = async (typeFilter, categoryFilter = null) => {
     return ads
         .filter((ad) => {
             if (!ad.listingId) return false;
+
+            // Never promote a listing that is not publicly buyable.
+            if (
+                ad.listingId.status !== 'accepted' ||
+                ad.listingId.in_stock === false
+            ) {
+                return false;
+            }
 
             // إذا حُددت فئة، نعرض المنتجات من هذه الفئة فقط
             if (categoryFilter) {
@@ -70,7 +79,32 @@ router.post('/buy', auth, async (req, res) => {
             return res.status(401).json({ message: 'User not authenticated' });
         }
 
-        const { listingId, type, startDate, endDate } = req.body;
+        // The client may request a start date only. Price, duration
+        // and end date are decided by the server from the plan config;
+        // any client-sent endDate is ignored.
+        const { listingId, type, startDate } = req.body;
+
+        const plan = PROMOTION_PLANS[type];
+        if (!plan) {
+            return res.status(400).json({ message: 'Invalid promotion type' });
+        }
+
+        if (!mongoose.isValidObjectId(listingId)) {
+            return res.status(400).json({ message: 'Invalid listing id' });
+        }
+
+        const now = new Date();
+        const start = startDate ? new Date(startDate) : now;
+        if (
+            Number.isNaN(start.getTime()) ||
+            start.getTime() < now.getTime() - DAY_MS ||
+            start.getTime() > now.getTime() + 30 * DAY_MS
+        ) {
+            return res.status(400).json({
+                message: 'Start date must be within the next 30 days',
+            });
+        }
+        const end = new Date(start.getTime() + plan.days * DAY_MS);
 
         // Validate
         const listing = await Posts.findById(listingId);
@@ -86,23 +120,23 @@ router.post('/buy', auth, async (req, res) => {
             });
         }
 
-        const prices = {
-            highlight: 10,
-            top: 25,
-            homepage: 50,
-        };
-
-        if (!prices[type]) {
-            return res.status(400).json({ message: 'Invalid promotion type' });
+        if (listing.status !== 'accepted') {
+            return res.status(400).json({
+                success: false,
+                code: 'LISTING_NOT_ACCEPTED',
+                message: 'Only approved listings can be promoted',
+            });
         }
 
         // ✅ التحقق من عدم وجود إعلان نشط مسبقاً لنفس المنتج ونفس الباقة
+        // يتداخل مع الفترة المطلوبة
         const existingAd = await FeaturedAd.findOne({
             userId: userId,
             listingId: listingId,
             type: type,
             isActive: true,
-            endDate: { $gte: new Date() }, // لا يزال نشطاً
+            startDate: { $lte: end },
+            endDate: { $gte: start },
         });
 
         if (existingAd) {
@@ -121,8 +155,8 @@ router.post('/buy', auth, async (req, res) => {
                 userId: userId,
                 listingId: listingId,
                 type: type,
-                startDate: startDate,
-                endDate: endDate,
+                startDate: start.toISOString(),
+                endDate: end.toISOString(),
             },
             // THIS IS THE KEY FIX - metadata needs to be in payment_intent_data
             payment_intent_data: {
@@ -130,8 +164,8 @@ router.post('/buy', auth, async (req, res) => {
                     userId: userId,
                     listingId: listingId,
                     type: type,
-                    startDate: startDate,
-                    endDate: endDate,
+                    startDate: start.toISOString(),
+                    endDate: end.toISOString(),
                 },
             },
             line_items: [
@@ -142,7 +176,7 @@ router.post('/buy', auth, async (req, res) => {
                             name: `Featured Ad - ${type}`,
                             description: `Promote "${listing.product_name || listing.title}"`,
                         },
-                        unit_amount: prices[type] * 100,
+                        unit_amount: plan.price * 100,
                     },
                     quantity: 1,
                 },
@@ -258,16 +292,22 @@ router.delete(`/delete/:adId`, auth, async (req, res) => {
     }
 });
 
-router.get('/verify-session', async (req, res) => {
+router.get('/verify-session', auth, async (req, res) => {
     const { session_id } = req.query;
     if (!session_id) {
         return res.status(400).json({ error: 'Missing session_id' });
     }
     try {
         const session = await stripe.checkout.sessions.retrieve(session_id);
+
+        // Only the buyer may inspect their checkout session, and the
+        // payer's email is not returned at all.
+        if (session.metadata?.userId !== req.payload._id.toString()) {
+            return res.status(404).json({ error: 'Invalid session' });
+        }
+
         res.json({
             payment_status: session.payment_status,
-            customer_email: session.customer_details?.email,
             amount_total: session.amount_total,
         });
     } catch (err) {

@@ -27,9 +27,9 @@ function buildMongoQuery(filters) {
     const query = {
         in_stock: true,
 
-        status: {
-            $ne: 'sold',
-        },
+        // Public search: approved listings only (pending/rejected
+        // must not leak through AI search either).
+        status: 'accepted',
     };
 
     // ========================================

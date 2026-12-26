@@ -1,17 +1,5 @@
 const Joi = require('joi');
 
-const publicUserSchema = Joi.object({
-    name: Joi.object({
-        first: Joi.string().allow(''),
-        last: Joi.string().allow(''),
-    }),
-    slug: Joi.string().allow(''),
-    image: Joi.object({
-        url: Joi.string().uri().allow(''),
-        publicId: Joi.string().allow(''),
-    }).default({}),
-});
-
 const CATEGORIES = {
     House: 'House',
     Garden: 'Garden',
@@ -59,8 +47,9 @@ const CATEGORIES = {
 
 /* ================== Base Schema لجميع المنتجات ================== */
 const baseProductSchema = {
-    seller: publicUserSchema,
-
+    // seller / likes / reviews are server-owned and deliberately not
+    // accepted here; unknown fields are stripped by the schemas, so a
+    // client cannot seed fake likes/reviews or impersonate a seller.
     product_name: Joi.string().min(2).max(50).required().trim(),
 
     category: Joi.string()
@@ -78,8 +67,6 @@ const baseProductSchema = {
         publicId: Joi.string().allow('').optional(),
     }),
 
-    likes: Joi.array().items(Joi.string()).unique().default([]),
-
     sale: Joi.boolean().default(false),
 
     discount: Joi.number().min(0).max(100).optional(),
@@ -91,22 +78,6 @@ const baseProductSchema = {
     safeMaterial: Joi.boolean().default(false),
 
     in_stock: Joi.boolean().default(true),
-
-    reviews: Joi.array()
-        .items(
-            Joi.object({
-                user: publicUserSchema,
-                rating: Joi.number()
-                    .min(1)
-                    .max(5)
-                    .precision(1)
-                    .required()
-                    .custom((value) => Math.round(value * 10) / 10),
-                comment: Joi.string().max(300).allow(''),
-            }),
-        )
-        .max(2000)
-        .default([]),
 };
 
 /* ================== House ================== */

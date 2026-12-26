@@ -37,23 +37,27 @@ router.post('/sign', auth, (req, res) => {
 
         const timestamp = Math.round(Date.now() / 1000);
 
-        const params = allowedTypes
-            ? {
-                  timestamp,
-                  public_id: `users/${userId}/profile/avatar`,
-                  asset_folder: `users/${userId}/profile`,
-                  tags: `user_${userId},profile`,
-                  overwrite: true,
-                  invalidate: true,
-              }
-            : {
-                  timestamp,
-                  public_id: `users/${userId}/${crypto.randomUUID()}`,
-                  asset_folder: adId
-                      ? `users/${userId}/ads/${adId}`
-                      : `users/${userId}/ads`,
-                  tags: `user_${userId}`,
-              };
+        // NOTE: this must test the requested type. Testing `allowedTypes`
+        // (an array) is always truthy, which signed every upload —
+        // including ad photos — as the profile avatar with overwrite.
+        const params =
+            req.body.type === 'profile'
+                ? {
+                      timestamp,
+                      public_id: `users/${userId}/profile/avatar`,
+                      asset_folder: `users/${userId}/profile`,
+                      tags: `user_${userId},profile`,
+                      overwrite: true,
+                      invalidate: true,
+                  }
+                : {
+                      timestamp,
+                      public_id: `users/${userId}/${crypto.randomUUID()}`,
+                      asset_folder: adId
+                          ? `users/${userId}/ads/${adId}`
+                          : `users/${userId}/ads`,
+                      tags: `user_${userId}`,
+                  };
 
         const signature = cloudinary.utils.api_sign_request(
             params,

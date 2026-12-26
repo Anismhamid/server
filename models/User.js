@@ -73,6 +73,15 @@ const userSchema = new mongoose.Schema(
             match: [/\S+@\S+\.\S+/, 'Please enter a valid email'],
         },
 
+        // True only when ownership of `email` was proven (Google
+        // sign-in with a verified email, or an authenticated link).
+        // Password registration does not verify the email, so those
+        // accounts stay false and Google must not auto-link to them.
+        emailVerified: {
+            type: Boolean,
+            default: false,
+        },
+
         password: {
             type: String,
             required: true,

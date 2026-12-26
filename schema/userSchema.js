@@ -31,9 +31,7 @@ const userSchema = Joi.object({
     }),
     email: Joi.string().email().required(),
     personalEmail: Joi.string().email(),
-    password: Joi.string().min(6).required(),
-    gender: Joi.string().required(),
-    password: Joi.string().min(6).required(),
+    password: Joi.string().min(8).max(60).required(),
     gender: Joi.string().required(),
     image: Joi.object({
         url: Joi.string()
@@ -42,10 +40,9 @@ const userSchema = Joi.object({
             .default('https://cdn-icons-png.flaticon.com/512/64/64572.png'),
         alt: Joi.string().allow(''),
     }),
-    role: Joi.string().valid('Admin', 'Moderator', 'Client').default('Client'),
-    activity: Joi.array(),
-    registeredAt: Joi.date(),
-    status: Joi.boolean(),
+    // role / activity / registeredAt / status are set by the server only.
+    // Never accept them from the registration request: allowing `role`
+    // here let anyone self-register as Admin.
     terms: Joi.boolean().required(),
 });
 

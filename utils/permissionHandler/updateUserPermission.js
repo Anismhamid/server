@@ -84,18 +84,25 @@ const updateUserPermission = async (req, res) => {
             });
         }
 
-        const user = await User.findByIdAndUpdate(
-            userId,
-            {
-                $set: {
-                    [`permissions.${permission}`]: enabled,
-                },
+        const update = {
+            $set: {
+                [`permissions.${permission}`]: enabled,
             },
-            {
-                new: true,
-                runValidators: true,
-            },
-        )
+        };
+
+        // Revoking login/account access ends existing sessions now.
+        if (
+            enabled === false &&
+            (permission === 'canLogin' || permission === 'canUseAccount')
+        ) {
+            update.$inc = { tokenVersion: 1 };
+            update.$set.status = false;
+        }
+
+        const user = await User.findByIdAndUpdate(userId, update, {
+            new: true,
+            runValidators: true,
+        })
             .select('-password -__v')
             .lean();
 

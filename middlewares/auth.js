@@ -24,7 +24,7 @@ module.exports = async (req, res, next) => {
         }
 
         const user = await User.findById(payload._id)
-            .select('_id tokenVersion')
+            .select('_id tokenVersion role accountStatus permissions')
             .lean();
 
         if (!user) {
@@ -38,7 +38,23 @@ module.exports = async (req, res, next) => {
             throw new Error('Session invalidated');
         }
 
+        // A disabled account must stop working immediately on every
+        // authenticated route, not only on routes that also use the
+        // permission middleware.
+        if (
+            user.accountStatus === 'disabled' ||
+            user.permissions?.canLogin === false ||
+            user.permissions?.canUseAccount === false
+        ) {
+            return res.status(403).json({
+                success: false,
+                code: 'ACCOUNT_DISABLED',
+                message: 'Account is disabled',
+            });
+        }
+
         req.payload = payload;
+        req.currentUser = user;
 
         next();
     } catch (error) {
