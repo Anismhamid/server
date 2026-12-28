@@ -72,7 +72,6 @@ const generateToken = (user) => {
                 last: user.name?.last,
             },
             slug: user.slug,
-            email: user.email,
             role: user.role,
             image: {
                 url: user.image?.url,
@@ -305,7 +304,6 @@ router.patch('/push-token', auth, async (req, res) => {
 
         console.info('Push token updated:', {
             userId: req.payload._id,
-            email: user.email,
             totalTokens: user.pushTokens.length,
         });
 
@@ -450,8 +448,6 @@ router.post('/', loginLimiter, async (req, res) => {
             io.emit('user:registered', {
                 userId: user._id,
                 name: user.name,
-                email: user.email,
-                role: user.role,
             });
         }
 
@@ -512,7 +508,7 @@ router.post('/login', loginLimiter, async (req, res) => {
 
         const user = await User.findOne({
             email: req.body.email,
-        });
+        }).select('+password');
 
         if (!user) {
             return sendError(
@@ -570,8 +566,6 @@ router.post('/login', loginLimiter, async (req, res) => {
         if (io) {
             io.emit('user:newUserLoggedIn', {
                 userId: user._id,
-                email: user.email,
-                role: user.role,
                 status: user.status,
             });
 
@@ -731,7 +725,6 @@ router.post('/google', async (req, res) => {
             if (io) {
                 io.emit('user:newUserLoggedIn', {
                     userId: user._id,
-                    email: user.email,
                     role: user.role,
                     slug: user.slug,
                     status: user.status,
@@ -830,7 +823,6 @@ router.post('/google', async (req, res) => {
             io.emit('user:registered', {
                 id: user._id,
                 name: user.name,
-                email: user.email,
                 role: user.role,
                 slug: user.slug,
             });
@@ -894,7 +886,7 @@ router.post('/google/link', auth, async (req, res) => {
             );
         }
 
-        const user = await User.findById(req.payload._id);
+        const user = await User.findById(req.payload._id).select('+password');
         if (!user) {
             return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
         }
@@ -968,7 +960,7 @@ router.get('/me', optionalAuth, async (req, res) => {
 
     try {
         const user = await User.findById(req.payload._id)
-            .select('-password')
+            .select('-password -pushTokens -activity -tokenVersion')
             .lean();
 
         if (!user) return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
@@ -1446,7 +1438,7 @@ router.patch(
                 );
             }
 
-            const user = await User.findById(userId);
+            const user = await User.findById(userId).select('+password');
             if (!user) {
                 return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
             }

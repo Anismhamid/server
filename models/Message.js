@@ -45,6 +45,13 @@ const messageSchema = new mongoose.Schema(
             default: 'pending',
         },
 
+        deletedFor: [
+            {
+                type: mongoose.Schema.Types.ObjectId,
+                ref: 'Users',
+            },
+        ],
+
         roomId: {
             type: String,
             required: true,

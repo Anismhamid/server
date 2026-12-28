@@ -368,6 +368,27 @@ router.post(
 
             const roomId = getRoomId(fromUserId, toUserId);
 
+            // replyTo must be a message in this same conversation,
+            // otherwise its content would leak via populate.
+            let validReplyTo = null;
+            if (replyTo) {
+                const parent = await Message.findOne({
+                    _id: replyTo,
+                    roomId,
+                })
+                    .select('_id')
+                    .lean()
+                    .catch(() => null);
+                if (!parent) {
+                    return res.status(400).json({
+                        success: false,
+                        code: 'INVALID_REPLY_TO',
+                        message: 'Replied-to message not found',
+                    });
+                }
+                validReplyTo = parent._id;
+            }
+
             // ==================================================
             // Create message
             // ==================================================
@@ -380,7 +401,7 @@ router.post(
                 fileType: fileType || undefined,
                 warning,
                 isImportant,
-                replyTo: replyTo || null,
+                replyTo: validReplyTo,
                 roomId,
 
                 // Message exists on server and is
@@ -622,6 +643,7 @@ router.get(
 
             const messages = await Message.find({
                 roomId,
+                deletedFor: { $ne: userId },
             })
                 .sort({
                     createdAt: -1,
@@ -847,12 +869,13 @@ router.get(
                         to: userId,
                     },
                 ],
+                deletedFor: { $ne: userId },
             })
                 .sort({
                     createdAt: -1,
                 })
-                .populate('from', 'name email role image status slug')
-                .populate('to', 'name email role image status slug');
+                .populate('from', 'name image status slug')
+                .populate('to', 'name image status slug');
 
             // ==================================================
             // Build conversations
@@ -1144,9 +1167,12 @@ router.delete(
             // Delete messages
             // ==================================================
 
-            const result = await Message.deleteMany({
-                roomId,
-            });
+            // Soft-delete for this user only; the other side keeps
+            // their copy of the conversation.
+            const result = await Message.updateMany(
+                { roomId, deletedFor: { $ne: userId } },
+                { $addToSet: { deletedFor: userId } },
+            );
 
             // ==================================================
             // Socket.IO
@@ -1161,24 +1187,18 @@ router.delete(
 
                 roomId,
 
-                deletedCount: result.deletedCount,
+                deletedCount: result.modifiedCount,
             };
 
             if (io) {
                 // Current user
                 emitToUser(io, userId, 'conversation:deleted', socketData);
 
-                // Other user
-                emitToUser(io, otherUserId, 'conversation:deleted', {
-                    ...socketData,
-                    conversationUserId: otherUserId.toString(),
-                    otherUserId: userId.toString(),
-                });
             }
 
             return res.status(200).json({
                 success: true,
-                deletedCount: result.deletedCount,
+                deletedCount: result.modifiedCount,
                 message: 'Conversation deleted successfully',
             });
         } catch (error) {
