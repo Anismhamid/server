@@ -621,9 +621,17 @@ router.post('/google', async (req, res) => {
     try {
         const io = req.app.get('io');
 
-        const { credentialToken } = req.body;
+        const { credentialToken, currentPassword } = req.body;
         if (!credentialToken) {
             return sendError(res, 400, 'MISSING_GOOGLE_TOKEN', 'Missing token');
+        }
+        if (!currentPassword || typeof currentPassword !== 'string') {
+            return sendError(
+                res,
+                400,
+                'CURRENT_PASSWORD_REQUIRED',
+                'Current password is required',
+            );
         }
 
         const payload = await verifyGoogleToken(credentialToken);
@@ -853,8 +861,10 @@ router.post('/google', async (req, res) => {
 
 // ============================================================
 // LINK GOOGLE TO THE LOGGED-IN ACCOUNT
-// The authenticated session proves account ownership, and the Google
-// token proves ownership of the Google email; both must agree.
+// Requires the current password, so a borrowed session alone cannot
+// attach a Google identity. Same-email Google becomes a sign-in
+// method; a different-email Google is stored only as the verified
+// recovery email and can NOT sign in to this account.
 // ============================================================
 
 router.post('/google/link', auth, async (req, res) => {
@@ -889,14 +899,16 @@ router.post('/google/link', auth, async (req, res) => {
             return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
         }
 
-        if (user.email !== payload.email.toLowerCase()) {
+        if (!user.password || !compareSync(currentPassword, user.password)) {
             return sendError(
                 res,
-                409,
-                'GOOGLE_EMAIL_MISMATCH',
-                'Google email does not match the account email',
+                401,
+                'WRONG_CURRENT_PASSWORD',
+                'Current password is incorrect',
             );
         }
+
+        const sameEmail = user.email === payload.email.toLowerCase();
 
         const linkedElsewhere = await User.findOne({
             googleId: payload.sub,
@@ -912,17 +924,23 @@ router.post('/google/link', auth, async (req, res) => {
             );
         }
 
-        user.googleId = payload.sub;
-        user.emailVerified = true;
-        if (!user.recoveryEmailVerified) {
-            user.recoveryEmail = payload.email.toLowerCase();
-            user.recoveryEmailVerified = true;
+        if (sameEmail) {
+            user.googleId = payload.sub;
+            user.emailVerified = true;
         }
+        // The Google-verified address becomes the verified recovery
+        // email. A different-email Google gets no googleId, so it
+        // cannot be used to sign in to this account.
+        user.recoveryEmail = payload.email.toLowerCase();
+        user.recoveryEmailVerified = true;
         await user.save();
 
         return res.status(200).json({
             success: true,
-            message: 'Google account linked successfully',
+            signInEnabled: sameEmail,
+            message: sameEmail
+                ? 'Google account linked successfully'
+                : 'Google email saved as verified recovery email',
         });
     } catch (error) {
         console.error('Google link error:', error);
