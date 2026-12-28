@@ -140,13 +140,16 @@ router.post(
             .withMessage('Recipient ID is required'),
 
         body('message')
-            .notEmpty()
+            .optional()
             .isString()
             .isLength({
-                min: 1,
                 max: 1000,
             })
-            .withMessage('Message must be between 1-1000 characters'),
+            .withMessage('Message must be at most 1000 characters'),
+
+        body('fileUrl').optional().isString().isLength({ max: 500 }),
+
+        body('fileType').optional().isString().isLength({ max: 100 }),
 
         body('warning').optional().isBoolean(),
 
@@ -174,12 +177,38 @@ router.post(
 
             const {
                 toUserId,
-                message,
+                message = '',
+                fileUrl,
+                fileType,
                 warning = false,
                 isImportant = false,
                 replyTo,
                 tempId,
             } = req.body;
+
+            if (!message.trim() && !fileUrl) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'EMPTY_MESSAGE',
+                    message: 'Message or file is required',
+                });
+            }
+
+            // Attachments must be the sender's own Cloudinary upload
+            // (signed via POST /images/sign type=message).
+            if (fileUrl) {
+                const allowedPrefix = `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME}/`;
+                if (
+                    !fileUrl.startsWith(allowedPrefix) ||
+                    !fileUrl.includes(`/users/${req.payload._id}/messages/`)
+                ) {
+                    return res.status(403).json({
+                        success: false,
+                        code: 'INVALID_FILE_URL',
+                        message: 'Invalid file',
+                    });
+                }
+            }
 
             const fromUserId = req.payload._id;
 
@@ -345,6 +374,8 @@ router.post(
                 from: fromUserId,
                 to: toUserId,
                 message,
+                fileUrl: fileUrl || undefined,
+                fileType: fileType || undefined,
                 warning,
                 isImportant,
                 replyTo: replyTo || null,
@@ -403,7 +434,7 @@ router.post(
 
                             notification: {
                                 title: `رسالة من ${senderName}`,
-                                body: message,
+                                body: message || '📎 مرفق',
                             },
 
                             data: {

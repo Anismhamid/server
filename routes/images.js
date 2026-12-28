@@ -20,7 +20,7 @@ cloudinary.config({
 router.post('/sign', auth, (req, res) => {
     try {
         const userId = req.payload._id;
-        const allowedTypes = ['profile', 'ad'];
+        const allowedTypes = ['profile', 'ad', 'message'];
 
         if (!allowedTypes.includes(req.body.type)) {
             return res.status(400).json({
@@ -50,14 +50,21 @@ router.post('/sign', auth, (req, res) => {
                       overwrite: true,
                       invalidate: true,
                   }
-                : {
-                      timestamp,
-                      public_id: `users/${userId}/${crypto.randomUUID()}`,
-                      asset_folder: adId
-                          ? `users/${userId}/ads/${adId}`
-                          : `users/${userId}/ads`,
-                      tags: `user_${userId}`,
-                  };
+                : req.body.type === 'message'
+                  ? {
+                        timestamp,
+                        public_id: `users/${userId}/messages/${crypto.randomUUID()}`,
+                        asset_folder: `users/${userId}/messages`,
+                        tags: `user_${userId},message`,
+                    }
+                  : {
+                        timestamp,
+                        public_id: `users/${userId}/${crypto.randomUUID()}`,
+                        asset_folder: adId
+                            ? `users/${userId}/ads/${adId}`
+                            : `users/${userId}/ads`,
+                        tags: `user_${userId}`,
+                    };
 
         const signature = cloudinary.utils.api_sign_request(
             params,
