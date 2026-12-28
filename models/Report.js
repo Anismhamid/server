@@ -73,6 +73,13 @@ const reportSchema = new mongoose.Schema(
             trim: true,
         },
 
+        evidence: [
+            {
+                type: String,
+                maxlength: 500,
+            },
+        ],
+
         appeal: {
             text: { type: String, maxlength: 1000, trim: true, default: null },
             appealedAt: { type: Date, default: null },

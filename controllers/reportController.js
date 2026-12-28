@@ -103,7 +103,20 @@ const createReport = async (req, res) => {
             targetId,
             reason,
             description,
+            evidence,
         } = req.body || {};
+
+        // Evidence: up to 5 https URLs (e.g. uploaded screenshots).
+        const cleanEvidence = Array.isArray(evidence)
+            ? evidence
+                  .filter(
+                      (url) =>
+                          typeof url === 'string'
+                          && url.startsWith('https://')
+                          && url.length <= 500,
+                  )
+                  .slice(0, 5)
+            : [];
 
         // -------------------------------------------------
         // Validate type
@@ -194,6 +207,7 @@ const createReport = async (req, res) => {
                 typeof description === 'string'
                     ? description.trim().slice(0, 500)
                     : undefined,
+            evidence: cleanEvidence,
             status: 'pending',
         });
 
@@ -1204,10 +1218,36 @@ const deleteReport = async (
             });
         }
 
+        // Reports are a legal record: only still-pending reports
+        // may be removed, and only with a recorded reason.
+        const deleteReason = typeof req.body?.reason === 'string'
+            ? req.body.reason.trim() : '';
+        if (deleteReason.length < 5) {
+            return res.status(400).json({
+                success: false,
+                code: 'DELETE_REASON_REQUIRED',
+                message: 'A reason is required to delete a report',
+            });
+        }
+        const existing = await Report.findById(reportId).lean();
+        if (existing && existing.status !== 'pending') {
+            return res.status(409).json({
+                success: false,
+                code: 'REPORT_NOT_DELETABLE',
+                message: 'Reviewed reports are kept as a record and cannot be deleted',
+            });
+        }
         const report =
             await Report.findByIdAndDelete(
                 reportId,
             );
+        if (report) {
+            console.log('[reports] pending report deleted', {
+                reportId,
+                deletedBy: String(getUserId(req)),
+                reason: deleteReason.slice(0, 500),
+            });
+        }
 
         if (!report) {
             return res.status(404).json({
