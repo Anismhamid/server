@@ -435,7 +435,7 @@ router.get('/me', auth, async (req, res) => {
 router.get(
     '/pending',
     auth,
-    // requirePermission('canReviewPosts'),
+    requirePermission('canReviewPosts'),
     requireRole('Admin', 'Moderator'),
     async (req, res) => {
         try {

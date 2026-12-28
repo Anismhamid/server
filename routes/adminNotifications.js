@@ -5,6 +5,7 @@ const router = express.Router();
 const auth = require('../middlewares/auth');
 const {
     requireRole,
+    requirePermission,
 } = require('../middlewares/userPermissions');
 
 const Users = require('../models/User');
@@ -73,6 +74,7 @@ const buildData = (data) => {
 router.post(
     '/send',
     auth,
+    requirePermission('canSendBroadcast'),
     requireRole('Admin', 'Moderator'),
     async (req, res) => {
         try {

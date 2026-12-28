@@ -11,6 +11,13 @@ const allowedPermissions = [
     'canViewMessageAuditLogs',
     'canManageReports',
     'canDeleteReports',
+    'canReviewPosts',
+    'canManageUsers',
+    'canManageRoles',
+    'canViewPayments',
+    'canManageBlog',
+    'canSendBroadcast',
+    'canExportData',
 ];
 
 const updateUserPermission = async (req, res) => {

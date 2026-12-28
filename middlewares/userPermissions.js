@@ -79,8 +79,12 @@ const requirePermission = (permission) => {
                 return;
             }
 
+            // Admins hold every staff permission implicitly so a
+            // fresh Admin account is never locked out; Moderators
+            // need each permission granted explicitly.
             const hasPermission =
-                user.permissions?.[permission] === true;
+                user.role === 'Admin'
+                || user.permissions?.[permission] === true;
 
             if (!hasPermission) {
                 return res.status(403).json({

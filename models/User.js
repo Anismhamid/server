@@ -299,6 +299,42 @@ const userSchema = new mongoose.Schema(
                 type: Boolean,
                 default: false,
             },
+
+            canReviewPosts: {
+                type: Boolean,
+                default: false,
+            },
+
+            canManageUsers: {
+                type: Boolean,
+                default: false,
+            },
+
+            canManageRoles: {
+                type: Boolean,
+                default: false,
+            },
+
+            canViewPayments: {
+                type: Boolean,
+                default: false,
+            },
+
+            canManageBlog: {
+                type: Boolean,
+                default: false,
+            },
+
+            canSendBroadcast: {
+                type: Boolean,
+                default: false,
+            },
+
+            canExportData: {
+                type: Boolean,
+                default: false,
+            },
+
         },
         warningCount: {
             type: Number,

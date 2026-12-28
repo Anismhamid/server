@@ -998,7 +998,7 @@ router.get('/me', optionalAuth, async (req, res) => {
 router.get(
     '/',
     auth,
-    requirePermission('canUseAccount'),
+    requirePermission('canManageUsers'),
     requireRole('Admin', 'Moderator'),
     async (req, res) => {
         try {
@@ -1175,7 +1175,7 @@ router.get(
 // Uses userId instead of userEmail
 // ============================================================
 
-router.patch('/role/:userId', auth, requireRole('Admin'), async (req, res) => {
+router.patch('/role/:userId', auth, requirePermission('canManageRoles'), requireRole('Admin'), async (req, res) => {
     try {
         const { userId } = req.params;
         const { role } = req.body;
@@ -1651,7 +1651,7 @@ router.patch(
 router.patch(
     '/account-status/:userId',
     auth,
-    requirePermission('canUseAccount'),
+    requirePermission('canManageUsers'),
     requireRole('Admin'),
     async (req, res) => {
         try {

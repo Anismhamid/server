@@ -1,9 +1,9 @@
 const router = require('express').Router();
 const BlogPost = require('../models/BlogPost');
 const auth = require('../middlewares/auth');
-const { requireRole } = require('../middlewares/userPermissions');
+const { requireRole, requirePermission } = require('../middlewares/userPermissions');
 
-const staff = [auth, requireRole('Admin', 'Moderator')];
+const staff = [auth, requirePermission('canManageBlog'), requireRole('Admin', 'Moderator')];
 
 const STATUSES = ['draft', 'published'];
 
