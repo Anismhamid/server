@@ -594,10 +594,36 @@ router.put(
                 });
             }
 
+            const wasRejected = post.status === 'rejected';
+
             // Update the existing discriminator document
             post.set(value);
 
+            // Owner editing a rejected listing resubmits it for
+            // review and staff are notified.
+            if (wasRejected && isOwner) {
+                post.status = 'pending';
+                post.rejectionReason = '';
+            }
+
             await post.save();
+
+            if (wasRejected && isOwner) {
+                const io = req.app.get('io');
+                const staff = await Users.find({
+                    role: { $in: ['Admin', 'Moderator'] },
+                    accountStatus: { $ne: 'disabled' },
+                }).select('_id').lean();
+                for (const member of staff) {
+                    notifyUser(io, member._id, {
+                        type: 'post_resubmitted',
+                        title: 'إعلان معدل بانتظار المراجعة',
+                        body: `عدّل صاحب الإعلان "${post.product_name}" بعد رفضه، وهو بانتظار مراجعة جديدة.`,
+                        postId: post._id,
+                        data: { productName: post.product_name || '' },
+                    }).catch(() => undefined);
+                }
+            }
 
             invalidateSitemapCache();
 
