@@ -1222,6 +1222,14 @@ router.patch(
 
             const reason = String(req.body?.reason || '').trim();
 
+            if (!reason) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'REJECTION_REASON_REQUIRED',
+                    message: 'A rejection reason is required',
+                });
+            }
+
             // ----------------------------------------------------------------
             // Update post and return BEFORE version
             // ----------------------------------------------------------------
