@@ -7,3 +7,10 @@
 /fruit-store.users
 node_modules
 config/*.json
+
+# Data dumps must never be committed
+*.messages.json
+*.users.json
+*.posts.json
+fruit-store.*.json
+!fruit-store.cities.json
