@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 
 const auth = require('../middlewares/auth');
+const { writeLimiter } = require('../middlewares/rateLimiter');
 
 const Users = require('../models/User');
 const Message = require('../models/Message');
@@ -129,6 +130,7 @@ async function isBlockedBetweenUsers(userA, userB) {
 
 router.post(
     '/',
+    writeLimiter,
     auth,
     requirePermission('canUseAccount'),
     requirePermission('canSendMessages'),

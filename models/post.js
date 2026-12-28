@@ -91,6 +91,8 @@ basePostsSchema.index({ category: 1, price: 1 });
 basePostsSchema.index({ seller: 1, createdAt: -1 });
 basePostsSchema.index({ in_stock: 1, featured: 1, createdAt: -1 });
 basePostsSchema.index({ location: 1, category: 1 });
+basePostsSchema.index({ status: 1, createdAt: -1 });
+basePostsSchema.index({ status: 1, category: 1, createdAt: -1 });
 
 const Posts = mongoose.model('Posts', basePostsSchema);
 

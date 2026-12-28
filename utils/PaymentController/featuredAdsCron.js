@@ -106,7 +106,7 @@ function startFeaturedAdsCron() {
         console.error('❌ Featured ads cron error:', err),
     );
 
-    cron.schedule('*/5 * * * **', () => {
+    cron.schedule('*/5 * * * *', () => {
         expireFeaturedAds().catch((err) =>
             console.error('❌ Featured ads cron error:', err),
         );

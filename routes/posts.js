@@ -7,6 +7,7 @@ const router = express.Router();
 const Posts = require('../models/post');
 const Users = require('../models/User');
 const auth = require('../middlewares/auth');
+const { writeLimiter } = require('../middlewares/rateLimiter');
 const optionalAuth = require('../middlewares/optionalAuth');
 const { getPostSchema } = require('../schema/postsSchema');
 const {
@@ -255,6 +256,7 @@ router.get('/related-posts/:category', async (req, res) => {
 // Create new post
 router.post(
     '/',
+    writeLimiter,
     auth,
     requirePermission('canUseAccount'),
     requirePermission('canCreatePosts'),

@@ -141,7 +141,7 @@ const loginLimiter = rateLimit({
 // ============================================================
 
 router.post('/forgot-password', forgotPasswordLimiter, forgotPassword);
-router.post('/reset-password/:token', resetPassword);
+router.post('/reset-password/:token', forgotPasswordLimiter, resetPassword);
 router.post('/verify-email/:token', verifyEmail);
 router.post(
     '/resend-verification',
@@ -364,7 +364,7 @@ router.delete('/push-token', auth, async (req, res) => {
 // REGISTER
 // ============================================================
 
-router.post('/', async (req, res) => {
+router.post('/', loginLimiter, async (req, res) => {
     try {
         // validate the body; strip unknown fields (e.g. a client-supplied
         // `role`) and use the sanitized value below, never raw req.body

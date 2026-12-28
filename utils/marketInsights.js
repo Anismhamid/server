@@ -168,15 +168,30 @@ const priceStats = (prices) => {
         };
     }
 
-    const sum = sorted.reduce((total, price) => total + price, 0);
+    // Trim IQR outliers (test/junk prices) before averaging so one
+    // absurd listing cannot skew the suggested range.
+    let used = sorted;
+    if (sorted.length >= 8) {
+        const q1 = percentile(sorted, 25);
+        const q3 = percentile(sorted, 75);
+        const iqr = q3 - q1;
+        if (iqr > 0) {
+            const trimmed = sorted.filter(
+                (price) => price >= q1 - 1.5 * iqr && price <= q3 + 1.5 * iqr,
+            );
+            if (trimmed.length >= 4) used = trimmed;
+        }
+    }
+    const sum = used.reduce((total, price) => total + price, 0);
     return {
         sampleCount: sorted.length,
-        average: round2(sum / sorted.length),
-        median: round2(percentile(sorted, 50)),
-        min: round2(sorted[0]),
-        max: round2(sorted[sorted.length - 1]),
-        p25: round2(percentile(sorted, 25)),
-        p75: round2(percentile(sorted, 75)),
+        trimmedCount: sorted.length - used.length,
+        average: round2(sum / used.length),
+        median: round2(percentile(used, 50)),
+        min: round2(used[0]),
+        max: round2(used[used.length - 1]),
+        p25: round2(percentile(used, 25)),
+        p75: round2(percentile(used, 75)),
     };
 };
 
