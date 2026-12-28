@@ -58,6 +58,30 @@ const getAdsByPriority = async (typeFilter, categoryFilter = null) => {
         });
 };
 
+
+// When no paid promotion is active, fall back to the newest approved
+// listings so the homepage picks section is never empty. Marked
+// isFallback so clients never present them as paid promotions.
+const fallbackAds = async () => {
+    const posts = await Posts.find({
+        status: 'accepted',
+        in_stock: { $ne: false },
+    })
+        .select(
+            'product_name category location price image seller sale discount in_stock brand status',
+        )
+        .sort({ createdAt: -1 })
+        .limit(12)
+        .lean();
+    return posts.map((post) => ({
+        _id: `fallback-${post._id}`,
+        listingId: post,
+        type: 'homepage',
+        isActive: true,
+        isFallback: true,
+    }));
+};
+
 // buy promotion
 router.post('/buy', auth, async (req, res) => {
     try {
@@ -221,7 +245,7 @@ router.get('/homepage', async (req, res) => {
     try {
         // في هذه الحالة نرجع إعلانات Homepage فقط، لكن يمكنك تعديلها لجلب الكل
         const ads = await getAdsByPriority('homepage');
-        res.status(200).send(ads);
+        res.status(200).send(ads.length ? ads : await fallbackAds());
     } catch (err) {
         console.error(err);
         res.status(500).json({ message: 'Server error' });
@@ -263,7 +287,7 @@ router.get('/top', async (req, res) => {
 router.get('/all', async (req, res) => {
     try {
         const ads = await getAdsByPriority(null);
-        res.status(200).send(ads);
+        res.status(200).send(ads.length ? ads : await fallbackAds());
     } catch (err) {
         console.error(err);
         res.status(500).json({ message: 'Server error' });
