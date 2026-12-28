@@ -414,6 +414,7 @@ router.get('/me', auth, async (req, res) => {
                 select: 'name image slug _id',
             })
             .sort({ createdAt: -1 })
+            .limit(200)
             .lean();
 
         return res.status(200).json({
@@ -446,6 +447,7 @@ router.get(
                     select: 'name image slug _id',
                 })
                 .sort({ createdAt: -1 })
+                .limit(200)
                 .lean();
 
             return res.status(200).send(pending);
