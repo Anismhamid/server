@@ -13,6 +13,7 @@ const posts = require('./routes/posts');
 const block = require('./routes/block');
 const reports = require('./routes/reports');
 const blog = require('./routes/blog');
+const contact = require('./routes/contact');
 const businessInfo = require('./routes/businessInfo');
 const featuredAd = require('./routes/featuredRegister');
 const discounts = require('./routes/discountAndOffers');
@@ -108,6 +109,7 @@ app.use('/api/ai', ai);
 app.use('/api/blocks', block);
 app.use('/api/reports', reports);
 app.use('/api/blog', blog);
+app.use('/api/contact', contact);
 
 // =======================
 // SITEMAPS
