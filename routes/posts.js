@@ -5,6 +5,7 @@ const express = require('express');
 
 const router = express.Router();
 const Posts = require('../models/post');
+const Users = require('../models/User');
 const auth = require('../middlewares/auth');
 const optionalAuth = require('../middlewares/optionalAuth');
 const { getPostSchema } = require('../schema/postsSchema');
@@ -385,6 +386,20 @@ router.post(
 // accepted, rejected, sold), so they can track moderation. Public
 // profile/category reads stay accepted-only. Registered before
 // '/:category' so "me" is not treated as a category name.
+// Public real counts for homepage/About (no invented numbers).
+router.get('/stats', async (req, res) => {
+    try {
+        const [posts, users] = await Promise.all([
+            Posts.countDocuments({ status: 'accepted' }),
+            Users.countDocuments({ accountStatus: { $ne: 'disabled' } }),
+        ]);
+        return res.json({ success: true, posts, users });
+    } catch (err) {
+        console.error('Stats error:', err);
+        return res.status(500).json({ success: false });
+    }
+});
+
 router.get('/me', auth, async (req, res) => {
     try {
         const posts = await Posts.find({ seller: req.payload._id })
