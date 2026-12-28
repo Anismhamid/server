@@ -1172,13 +1172,21 @@ router.patch('/role/:userId', auth, requirePermission('canManageRoles'), require
         const { userId } = req.params;
         const { role } = req.body;
 
-        // 1. Validate MongoDB ObjectId
+        // 1. Resolve target: ObjectId, or email as a fallback for
+        // older clients that sent the email instead of the id.
+        let targetId = userId;
         if (!mongoose.isValidObjectId(userId)) {
-            return sendError(res, 400, 'INVALID_USER_ID', 'Invalid user ID');
+            const byEmail = await User.findOne({
+                email: String(userId).toLowerCase(),
+            }).select('_id').lean();
+            if (!byEmail) {
+                return sendError(res, 400, 'INVALID_USER_ID', 'Invalid user ID');
+            }
+            targetId = byEmail._id.toString();
         }
 
         // 2. Prevent changing own role
-        if (userId === req.currentUser._id.toString()) {
+        if (targetId === req.currentUser._id.toString()) {
             return sendError(
                 res,
                 400,
@@ -1201,7 +1209,7 @@ router.patch('/role/:userId', auth, requirePermission('canManageRoles'), require
         // 4. Update role and invalidate existing sessions, so a
         // demoted user does not keep a token claiming the old role.
         const user = await User.findByIdAndUpdate(
-            userId,
+            targetId,
             {
                 $set: { role },
                 $inc: { tokenVersion: 1 },
