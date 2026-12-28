@@ -5,6 +5,7 @@ const Message = require('../models/Message');
 const Report = require('../models/Report');
 const User = require('../models/User');
 const Post = require('../models/post');
+const { notifyUser } = require('../services/notify');
 
 // =====================================================
 // Constants
@@ -974,6 +975,22 @@ const updateReport = async (
 
         let actionResult = null;
 
+        // Resolve the affected owner before the action runs (the
+        // target may be deleted by it) so they can be notified.
+        let affectedUserId = null;
+        if (action !== undefined && action !== 'ignore') {
+            if (report.type === 'user') affectedUserId = report.targetId;
+            else if (report.type === 'post') {
+                const post = await Post.findById(report.targetId)
+                    .select('seller').lean();
+                affectedUserId = post?.seller || null;
+            } else if (report.type === 'message') {
+                const message = await Message.findById(report.targetId)
+                    .select('from').lean();
+                affectedUserId = message?.from || null;
+            }
+        }
+
         if (action !== undefined) {
             // Set action temporarily
             // for executeReportAction
@@ -1019,6 +1036,15 @@ const updateReport = async (
         // -------------------------------------------------
 
         await report.save();
+
+        if (affectedUserId) {
+            notifyUser(req.app.get('io'), affectedUserId, {
+                type: 'report_action',
+                title: 'قرار بشأن بلاغ على محتواك',
+                body: 'اتخذت إدارة صفقة إجراءً بشأن بلاغ يتعلق بمحتواك. يمكنك الاعتراض من خلال الدعم مع ذكر رقم البلاغ.',
+                data: { reportId: String(report._id), action },
+            }).catch((e) => console.error('Report notify error:', e.message));
+        }
 
         // -------------------------------------------------
         // Populate updated report
@@ -1362,12 +1388,92 @@ const getReportStats = async (
 };
 
 // =====================================================
+// POST /reports/:reportId/appeal
+// The affected user appeals a resolved report action.
+// =====================================================
+
+const appealReport = async (req, res) => {
+    try {
+        const { reportId } = req.params;
+        const text = typeof req.body?.text === 'string'
+            ? req.body.text.trim().slice(0, 1000) : '';
+        if (!isValidObjectId(reportId) || text.length < 10) {
+            return res.status(400).json({
+                success: false,
+                code: 'VALIDATION_ERROR',
+                message: 'Appeal text is required',
+            });
+        }
+        const report = await Report.findById(reportId);
+        if (!report || report.status !== 'resolved' || !report.action
+            || report.action === 'ignore') {
+            return res.status(404).json({
+                success: false,
+                code: 'REPORT_NOT_APPEALABLE',
+                message: 'Report not found or not appealable',
+            });
+        }
+        if (report.appeal?.appealedAt) {
+            return res.status(409).json({
+                success: false,
+                code: 'ALREADY_APPEALED',
+                message: 'This decision was already appealed',
+            });
+        }
+        // Only the affected owner may appeal.
+        const userId = String(getUserId(req));
+        let ownerId = null;
+        if (report.type === 'user') ownerId = String(report.targetId);
+        else if (report.type === 'post') {
+            const post = await Post.findById(report.targetId)
+                .select('seller').lean();
+            ownerId = post ? String(post.seller) : null;
+        } else if (report.type === 'message') {
+            const message = await Message.findById(report.targetId)
+                .select('from').lean();
+            ownerId = message ? String(message.from) : null;
+        }
+        // Target may already be deleted; then ownership cannot be
+        // proven from the target, so accept the appeal for review
+        // only when the report action deleted it.
+        const targetDeleted = !ownerId
+            && ['delete_post', 'delete_message'].includes(report.action);
+        if (!targetDeleted && ownerId !== userId) {
+            return res.status(403).json({
+                success: false,
+                code: 'FORBIDDEN',
+                message: 'Only the affected user may appeal',
+            });
+        }
+        report.appeal = {
+            text,
+            appealedAt: new Date(),
+            appealStatus: 'pending',
+        };
+        await report.save();
+        return res.status(200).json({
+            success: true,
+            message: 'Appeal submitted',
+            reportId: report._id,
+        });
+    } catch (error) {
+        console.error('Appeal Report Error:', error);
+        return res.status(500).json({
+            success: false,
+            code: 'APPEAL_ERROR',
+            message: 'Failed to submit appeal',
+        });
+    }
+};
+
+// =====================================================
 // Exports
 // =====================================================
 
 module.exports = {
     // User
     createReport,
+    appealReport,
     checkUserReported,
     getMyReports,
 

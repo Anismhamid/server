@@ -2,6 +2,7 @@ const express = require('express');
 
 const {
     createReport,
+    appealReport,
     checkUserReported,
     getMyReports,
     getAllReports,
@@ -26,6 +27,13 @@ router.post(
     '/',
     auth,
     createReport,
+    appealReport,
+);
+
+router.post(
+    '/:reportId/appeal',
+    auth,
+    appealReport,
 );
 
 router.get(

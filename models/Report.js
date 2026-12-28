@@ -45,6 +45,10 @@ const reportSchema = new mongoose.Schema(
                 'hate_speech',
                 'nudity',
                 'copyright',
+                'prohibited_item',
+                'misleading',
+                'privacy',
+                'defamation',
                 'other',
             ],
             required: true,
@@ -67,6 +71,22 @@ const reportSchema = new mongoose.Schema(
             type: String,
             maxlength: 1000,
             trim: true,
+        },
+
+        appeal: {
+            text: { type: String, maxlength: 1000, trim: true, default: null },
+            appealedAt: { type: Date, default: null },
+            appealStatus: {
+                type: String,
+                enum: [null, 'pending', 'accepted', 'rejected'],
+                default: null,
+            },
+            appealReviewedBy: {
+                type: mongoose.Schema.Types.ObjectId,
+                ref: 'Users',
+                default: null,
+            },
+            appealReviewedAt: { type: Date, default: null },
         },
 
         action: {
