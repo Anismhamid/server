@@ -344,6 +344,69 @@ const getMyReports = async (req, res) => {
 };
 
 // =====================================================
+// Enrich report targets
+// =====================================================
+// targetId ما إله ref بالموديل (polymorphic حسب type) فـ populate
+// ما بيشتغل عليه. الواجهة بتتوقع targetUser/targetPost/targetMessage
+// وبدونهم دايماً بتعرض «الهدف غير متاح». منجيب الأهداف بدفعات
+// حسب النوع ومنركّبها على كل بلاغ (null إذا الهدف انحذف).
+
+const enrichReportTargets = async (reports) => {
+    const idsByType = { user: [], post: [], message: [] };
+
+    for (const report of reports) {
+        if (idsByType[report.type] && report.targetId) {
+            idsByType[report.type].push(report.targetId);
+        }
+    }
+
+    const [users, posts, messages] = await Promise.all([
+        idsByType.user.length
+            ? User.find({ _id: { $in: idsByType.user } })
+                  .select('name slug email image role')
+                  .lean()
+            : [],
+        idsByType.post.length
+            ? Post.find({ _id: { $in: idsByType.post } })
+                  .select('product_name category image seller')
+                  .populate({ path: 'seller', select: 'name slug' })
+                  .lean()
+            : [],
+        idsByType.message.length
+            ? Message.find({ _id: { $in: idsByType.message } })
+                  .select('message from to createdAt')
+                  .populate({ path: 'from', select: 'name email' })
+                  .populate({ path: 'to', select: 'name email' })
+                  .lean()
+            : [],
+    ]);
+
+    const byId = (rows) =>
+        new Map(rows.map((row) => [String(row._id), row]));
+    const userById = byId(users);
+    const postById = byId(posts);
+    const messageById = byId(messages);
+
+    return reports.map((report) => {
+        const targetId = String(report.targetId);
+        switch (report.type) {
+            case 'user':
+                return { ...report, targetUser: userById.get(targetId) ?? null };
+            case 'post':
+                return { ...report, targetPost: postById.get(targetId) ?? null };
+            case 'message':
+                return {
+                    ...report,
+                    targetMessage: messageById.get(targetId) ?? null,
+                };
+            default:
+                // comment: ما في موديل تعليقات مربوط حالياً
+                return { ...report, targetComment: null };
+        }
+    });
+};
+
+// =====================================================
 // GET /reports
 // Admin / Moderator
 // =====================================================
@@ -443,7 +506,7 @@ const getAllReports = async (req, res) => {
 
         return res.json({
             success: true,
-            reports,
+            reports: await enrichReportTargets(reports),
             total,
             page: currentPage,
             totalPages: Math.ceil(
@@ -503,9 +566,11 @@ const getReportById = async (req, res) => {
             });
         }
 
+        const [enrichedReport] = await enrichReportTargets([report]);
+
         return res.json({
             success: true,
-            report,
+            report: enrichedReport,
         });
     } catch (error) {
         console.error(
