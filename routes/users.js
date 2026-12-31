@@ -23,7 +23,7 @@ const sendWelcome = (io, user) => notifyUser(io, user._id, {
     type: 'welcome',
     title: 'أهلاً فيك بصفقة 👋',
     body: 'نورتنا! شوف دليل الاستخدام حتى تعرف كيف تنشر إعلانك الأول وتبيع وتشتري بأمان: /guide',
-    data: { url: '/guide' },
+    data: { url: '/guide', screen: 'guide' },
 }).catch(() => undefined);
 
 const {
