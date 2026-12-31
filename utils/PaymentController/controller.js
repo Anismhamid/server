@@ -116,9 +116,14 @@ module.exports = async (req, res) => {
             }
 
             if (listing.seller.toString() !== userId.toString()) {
-                console.error('❌ Buyer is not the listing owner');
-
-                return res.json({ received: true });
+                console.error('❌ Buyer is not the listing owner, refunding');
+                if (session.payment_intent) {
+                    await stripe.refunds.create(
+                        { payment_intent: session.payment_intent },
+                        { idempotencyKey: `owner-${session.id}` },
+                    ).catch((e) => console.error('Refund failed:', e.message));
+                }
+                return res.json({ received: true, refunded: true });
             }
 
 
@@ -129,18 +134,6 @@ module.exports = async (req, res) => {
                 stripeSessionId: session.id,
             });
 
-            const overlapping = await FeaturedAd.findOne({
-                listingId, type, isActive: true,
-                startDate: { $lte: end }, endDate: { $gte: start },
-            });
-            if (overlapping) {
-                console.error('⚠️ Overlapping promotion, refunding duplicate:', session.id);
-                if (session.payment_intent) {
-                    await stripe.refunds.create({ payment_intent: session.payment_intent }).catch((e) => console.error('Refund failed:', e.message));
-                }
-                return res.json({ received: true, refunded: true });
-            }
-
             if (existingAd) {
                 console.log('⚠️ Session already processed:', session.id);
 
@@ -148,6 +141,22 @@ module.exports = async (req, res) => {
                     received: true,
                     alreadyProcessed: true,
                 });
+            }
+
+            const overlapping = await FeaturedAd.findOne({
+                listingId, type, isActive: true,
+                stripeSessionId: { $ne: session.id },
+                startDate: { $lte: end }, endDate: { $gte: start },
+            });
+            if (overlapping) {
+                console.error('⚠️ Overlapping promotion, refunding duplicate:', session.id);
+                if (session.payment_intent) {
+                    await stripe.refunds.create(
+                        { payment_intent: session.payment_intent },
+                        { idempotencyKey: `dup-${session.id}` },
+                    );
+                }
+                return res.json({ received: true, refunded: true });
             }
 
             /*

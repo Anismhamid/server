@@ -17,7 +17,7 @@ async function sendPushToUser(userId, { title, body, data = {} }) {
         notification: { title, body },
         data,
     });
-    const invalid = tokens.filter((_, i) => !response.responses[i]?.success);
+    const invalid = tokens.filter((_, i) => /not-registered|invalid-registration-token/.test(response.responses[i]?.error?.code || ''));
     if (invalid.length) {
         await User.findByIdAndUpdate(userId, { $pull: { pushTokens: { $in: invalid } } });
     }
