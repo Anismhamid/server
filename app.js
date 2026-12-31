@@ -110,6 +110,7 @@ app.use('/api/blocks', block);
 app.use('/api/reports', reports);
 app.use('/api/blog', blog);
 app.use('/api/contact', contact);
+app.use('/og', require('./routes/og'));
 
 // =======================
 // SITEMAPS
