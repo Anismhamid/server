@@ -853,21 +853,19 @@ router.post('/google', async (req, res) => {
 });
 
 // ============================================================
-// LINK GOOGLE TO THE LOGGED-IN ACCOUNT
-// Requires the current password, so a borrowed session alone cannot
-// attach a Google identity. Same-email Google becomes a sign-in
-// method; a different-email Google is stored only as the verified
-// recovery email and can NOT sign in to this account.
+// LINK GOOGLE TO THE LOGGED-IN ACCOUNT (recovery email only)
+// Anes's decision 2026-12-31: no current password (like Activision:
+// signed in, pick a Google account, it links immediately), and the
+// Google email becomes the verified recovery email ONLY. It never
+// becomes a sign-in method: googleId is never set here, even when
+// the Google email matches the account email.
 // ============================================================
 
 router.post('/google/link', auth, async (req, res) => {
     try {
-        const { credentialToken, currentPassword } = req.body;
+        const { credentialToken } = req.body || {};
         if (!credentialToken) {
             return sendError(res, 400, 'MISSING_GOOGLE_TOKEN', 'Missing token');
-        }
-        if (!currentPassword || typeof currentPassword !== 'string') {
-            return sendError(res, 400, 'CURRENT_PASSWORD_REQUIRED', 'Current password is required');
         }
 
         const payload = await verifyGoogleToken(credentialToken);
@@ -890,53 +888,31 @@ router.post('/google/link', auth, async (req, res) => {
             );
         }
 
-        const user = await User.findById(req.payload._id).select('+password');
+        const user = await User.findById(req.payload._id);
         if (!user) {
             return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
         }
 
-        if (!user.password || !compareSync(currentPassword, user.password)) {
-            return sendError(
-                res,
-                401,
-                'WRONG_CURRENT_PASSWORD',
-                'Current password is incorrect',
-            );
-        }
+        const googleEmail = payload.email.toLowerCase();
 
-        const sameEmail = user.email === payload.email.toLowerCase();
-
-        const linkedElsewhere = await User.findOne({
-            googleId: payload.sub,
-            _id: { $ne: user._id },
-        }).select('_id');
-
-        if (linkedElsewhere) {
-            return sendError(
-                res,
-                409,
-                'GOOGLE_ALREADY_LINKED',
-                'This Google account is linked to another user',
-            );
-        }
-
-        if (sameEmail) {
-            user.googleId = payload.sub;
+        // Recovery only: never set googleId, so this Google account
+        // cannot sign in to this Safqa account.
+        user.recoveryEmail = googleEmail;
+        user.recoveryEmailVerified = true;
+        user.pendingRecoveryEmail = undefined;
+        user.recoveryVerificationToken = undefined;
+        user.recoveryVerificationExpires = undefined;
+        // Same address proven by Google also proves the account email.
+        if (user.email === googleEmail) {
             user.emailVerified = true;
         }
-        // The Google-verified address becomes the verified recovery
-        // email. A different-email Google gets no googleId, so it
-        // cannot be used to sign in to this account.
-        user.recoveryEmail = payload.email.toLowerCase();
-        user.recoveryEmailVerified = true;
         await user.save();
 
         return res.status(200).json({
             success: true,
-            signInEnabled: sameEmail,
-            message: sameEmail
-                ? 'Google account linked successfully'
-                : 'Google email saved as verified recovery email',
+            signInEnabled: false,
+            recoveryEmail: googleEmail,
+            message: 'Google email saved as verified recovery email',
         });
     } catch (error) {
         console.error('Google link error:', error);
