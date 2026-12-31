@@ -269,18 +269,24 @@ router.post(
     requirePermission('canCreatePosts'),
     async (req, res) => {
         try {
-            // Posting requires a verified email (login and browsing
-            // stay open). Staff are exempt so moderation/test posts
-            // are not blocked by an unverified staff address.
+            // Posting requires a verified email — account email OR
+            // verified recovery email (Anes, 2026-12-31: users who
+            // registered with a mistyped account email but proved a
+            // real recovery address can post). Login/browsing stay
+            // open. Staff are exempt.
             const isStaff =
                 req.currentUser?.role === 'Admin' ||
                 req.currentUser?.role === 'Moderator';
-            if (!isStaff && !req.currentUser?.emailVerified) {
+            if (
+                !isStaff &&
+                !req.currentUser?.emailVerified &&
+                !req.currentUser?.recoveryEmailVerified
+            ) {
                 return res.status(403).json({
                     success: false,
                     code: 'EMAIL_NOT_VERIFIED',
                     message:
-                        'لازم تأكد بريدك الإلكتروني قبل نشر إعلان. أرسلنا رابط التأكيد إلى بريدك، وتقدر تطلب إرساله من جديد من حسابك.',
+                        'لازم تأكد بريدك الإلكتروني أو تضيف بريد استرداد مؤكد قبل نشر إعلان. تقدر تعمل هالشي من إعدادات حسابك.',
                 });
             }
 
