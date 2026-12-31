@@ -52,6 +52,8 @@ const basePostsSchema = new mongoose.Schema(
             },
         ],
         featured: { type: Boolean, default: false },
+        promotionPriority: { type: Number, default: 0 },
+        promotionUntil: { type: Date, default: null },
         sale: { type: Boolean, default: false },
         discount: {
             type: Number,

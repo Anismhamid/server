@@ -75,10 +75,17 @@ router.get('/', async (req, res) => {
         // Query
         // --------------------------------------------
 
+        // Clear expired promotions so frame/badge/priority end
+        // with the paid period even if the cron has not run.
+        await Posts.updateMany(
+            { featured: true, promotionUntil: { $lt: new Date() } },
+            { $set: { featured: false, promotionPriority: 0, promotionUntil: null } },
+        );
+
         const posts = await Posts.find({
             status: 'accepted',
         })
-            .sort({ createdAt: -1, _id: -1 })
+            .sort({ promotionPriority: -1, createdAt: -1, _id: -1 })
             .skip(skip)
             .limit(limit + 1)
             .populate({
