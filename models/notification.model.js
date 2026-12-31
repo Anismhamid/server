@@ -41,6 +41,7 @@ const notificationSchema = new mongoose.Schema(
                 'saved_search_match',
                 'post_resubmitted',
                 'report_action',
+                'welcome',
                 // Admin Center
                 'admin',
             ],

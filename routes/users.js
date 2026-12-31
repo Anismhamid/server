@@ -18,6 +18,13 @@ const chalk = require('chalk');
 const rateLimit = require('express-rate-limit');
 const { setAuthCookie, clearAuthCookie } = require('../utils/authCookie');
 const optionalAuth = require('../middlewares/optionalAuth');
+const { notifyUser } = require('../services/notify');
+const sendWelcome = (io, user) => notifyUser(io, user._id, {
+    type: 'welcome',
+    title: 'أهلاً فيك بصفقة 👋',
+    body: 'نورتنا! شوف دليل الاستخدام حتى تعرف كيف تنشر إعلانك الأول وتبيع وتشتري بأمان: /guide',
+    data: { url: '/guide' },
+}).catch(() => undefined);
 
 const {
     requirePermission,
@@ -450,6 +457,7 @@ router.post('/', loginLimiter, async (req, res) => {
                 name: user.name,
             });
         }
+        sendWelcome(io, user);
 
         // create token
         const token = generateToken(user);
@@ -810,6 +818,7 @@ router.post('/google', async (req, res) => {
         });
 
         await user.save();
+        sendWelcome(io, user);
 
         if (io) {
             io.emit('user:registered', {
