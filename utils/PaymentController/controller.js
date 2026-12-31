@@ -168,11 +168,14 @@ module.exports = async (req, res) => {
                     },
                 );
 
+                const priority = { homepage: 3, top: 2, highlight: 1 }[type] || 1;
                 const updatedPost = await Posts.findByIdAndUpdate(
                     listingId,
                     {
                         $set: {
                             featured: true,
+                            promotionPriority: priority,
+                            promotionUntil: end,
                         },
                     },
                     {
@@ -218,7 +221,7 @@ module.exports = async (req, res) => {
 
                     if (!otherActive) {
                         await Posts.findByIdAndUpdate(ad.listingId, {
-                            $set: { featured: false },
+                            $set: { featured: false, promotionPriority: 0, promotionUntil: null },
                         });
                     }
 
