@@ -1089,6 +1089,7 @@ router.patch('/:postId/increment-views', async (req, res) => {
 router.patch(
     '/:postId/approve',
     auth,
+    requirePermission('canReviewPosts'),
     requireRole('Admin', 'Moderator'),
     async (req, res) => {
         try {
@@ -1221,6 +1222,8 @@ router.patch(
     '/:postId/reject',
 
     auth,
+
+    requirePermission('canReviewPosts'),
 
     requireRole('Admin', 'Moderator'),
 

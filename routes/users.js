@@ -221,7 +221,7 @@ router.get('/me/export', auth, async (req, res) => {
     try {
         const userId = req.payload._id;
         const [user, posts, messages] = await Promise.all([
-            User.findById(userId).select('-password').lean(),
+            User.findById(userId).select('-password -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion').lean(),
             Posts.find({ seller: userId }).lean(),
             Message.find({
                 $or: [{ from: userId }, { to: userId }],
@@ -332,7 +332,7 @@ router.patch('/push-token', auth, async (req, res) => {
 
 router.delete('/push-token', auth, async (req, res) => {
     try {
-        const user = await User.findById(req.payload._id).select('-password');
+        const user = await User.findById(req.payload._id).select('-password -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion');
 
         if (!user) {
             return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
@@ -955,7 +955,7 @@ router.get('/me', optionalAuth, async (req, res) => {
 
     try {
         const user = await User.findById(req.payload._id)
-            .select('-password -pushTokens -activity -tokenVersion')
+            .select('-password -pushTokens -activity -tokenVersion -resetPasswordToken -emailVerificationToken -recoveryVerificationToken')
             .lean();
 
         if (!user) return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
@@ -997,7 +997,7 @@ router.get(
     requireRole('Admin', 'Moderator'),
     async (req, res) => {
         try {
-            const users = await User.find().select('-password').lean();
+            const users = await User.find().select('-password -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion').lean();
 
             if (!users.length) {
                 return sendError(res, 404, 'NO_USERS', 'No users found yet');
@@ -1146,7 +1146,7 @@ router.get(
                 );
             }
 
-            const user = await User.findById(userId).select('-password');
+            const user = await User.findById(userId).select('-password -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion');
             if (!user) {
                 return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
             }
@@ -1305,7 +1305,7 @@ router.patch(
                 updateData,
                 { new: true },
             )
-                .select('-password -__v')
+                .select('-password -__v -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion')
                 .lean();
 
             if (!user) {
@@ -1388,7 +1388,7 @@ router.patch(
                     runValidators: true,
                 },
             )
-                .select('-password -__v')
+                .select('-password -__v -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion')
                 .lean();
 
             // ✅ إصلاح: return قبل 500
@@ -1612,7 +1612,7 @@ router.patch(
                 { status },
                 { new: true },
             )
-                .select('-password')
+                .select('-password -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion')
                 .lean();
 
             // ✅ إصلاح: null check قبل الوصول إلى name
@@ -1694,7 +1694,7 @@ router.patch(
                 new: true,
                 runValidators: true,
             })
-                .select('-password')
+                .select('-password -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion')
                 .lean();
 
             if (!user) {
@@ -1784,6 +1784,24 @@ router.patch(
     updateUserPermission,
 );
 
+
+// Staff permission grants (Admin only via updateUserPermission)
+for (const [path, perm] of [
+    ['view-messages', 'canViewMessages'],
+    ['view-message-audit-logs', 'canViewMessageAuditLogs'],
+    ['manage-reports', 'canManageReports'],
+    ['delete-reports', 'canDeleteReports'],
+    ['review-posts', 'canReviewPosts'],
+    ['manage-users', 'canManageUsers'],
+    ['manage-roles', 'canManageRoles'],
+    ['view-payments', 'canViewPayments'],
+    ['manage-blog', 'canManageBlog'],
+    ['send-broadcast', 'canSendBroadcast'],
+    ['export-data', 'canExportData'],
+]) {
+    router.patch(`/permissions/:userId/${path}`, auth, setPermission(perm), updateUserPermission);
+}
+
 // ============================================================
 // LOGOUT
 // ✅ الآن يحوّل المستخدم offline إن كان التوكن صالحاً
@@ -1812,7 +1830,7 @@ router.post('/logout', async (req, res) => {
                     },
                     { new: true },
                 )
-                    .select('-password')
+                    .select('-password -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion')
                     .lean();
 
                 if (user && io) {

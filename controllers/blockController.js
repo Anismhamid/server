@@ -76,7 +76,7 @@ const blockUser = async (req, res) => {
         const targetUser =
             await User.findById(userId)
                 .select(
-                    '_id name slug email image role accountStatus',
+                    '_id name slug image role accountStatus',
                 )
                 .lean();
 
@@ -239,9 +239,6 @@ const blockUser = async (req, res) => {
 
                 slug:
                     targetUser.slug,
-
-                email:
-                    targetUser.email,
 
                 image:
                     targetUser.image,
@@ -415,7 +412,7 @@ const getBlockedUsers = async (
                 .populate({
                     path: 'blockedId',
                     select:
-                        'name slug email image role',
+                        'name slug image role',
                 })
                 .sort({
                     createdAt: -1,
@@ -444,9 +441,6 @@ const getBlockedUsers = async (
 
                     image:
                         block.blockedId.image,
-
-                    email:
-                        block.blockedId.email,
 
                     role:
                         block.blockedId.role,
@@ -643,7 +637,7 @@ const getBlockers = async (
                 .populate({
                     path: 'blockerId',
                     select:
-                        'name slug email image role',
+                        'name slug image role',
                 })
                 .sort({
                     createdAt: -1,
@@ -672,9 +666,6 @@ const getBlockers = async (
 
                     image:
                         block.blockerId.image,
-
-                    email:
-                        block.blockerId.email,
 
                     role:
                         block.blockerId.role,

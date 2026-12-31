@@ -1041,7 +1041,7 @@ router.post(
                     $in: [user1Id, user2Id],
                 },
             })
-                .select('_id name email role image status slug accountStatus')
+                .select('_id name role image status slug accountStatus')
                 .lean();
 
             if (users.length !== 2) {
@@ -1600,7 +1600,7 @@ router.get(
                     },
                 ],
             })
-                .select('_id name email role image status slug accountStatus')
+                .select('_id name role image status slug accountStatus')
                 .limit(20)
                 .lean();
 
@@ -1648,8 +1648,8 @@ router.get(
                     .skip(skip)
                     .limit(limit)
                     .populate('admin', 'name email role image slug')
-                    .populate('user1', 'name email image slug')
-                    .populate('user2', 'name email image slug')
+                    .populate('user1', 'name image slug')
+                    .populate('user2', 'name image slug')
                     .populate('message', 'from to roomId createdAt')
                     .lean(),
 

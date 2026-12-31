@@ -443,10 +443,20 @@ const setRecoveryEmail = async (req, res) => {
         }
 
         const user = await User.findById(req.payload._id).select(
-            '+pendingRecoveryEmail',
+            '+pendingRecoveryEmail +password',
         );
         if (!user) {
             return res.status(404).json({ message: 'User not found' });
+        }
+
+        // Changing an existing verified recovery email requires
+        // the current password, so a borrowed session cannot
+        // redirect account recovery.
+        if (user.recoveryEmailVerified && user.recoveryEmail && recoveryEmail !== user.recoveryEmail) {
+            const { currentPassword } = req.body || {};
+            if (!currentPassword || !(await bcrypt.compare(currentPassword, user.password))) {
+                return res.status(401).json({ code: 'WRONG_CURRENT_PASSWORD', message: 'أدخل كلمة السر الحالية لتغيير بريد الاسترداد' });
+            }
         }
 
         // Same address as a verified account email needs no second
