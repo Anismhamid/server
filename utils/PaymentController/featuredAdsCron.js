@@ -87,9 +87,22 @@ async function expireFeaturedAds() {
     });
 
     const reset = await Posts.updateMany(
-        { featured: true, _id: { $nin: activeIds } },
-        { $set: { featured: false } },
+        { $or: [{ featured: true }, { promotionPriority: { $gt: 0 } }], _id: { $nin: activeIds } },
+        { $set: { featured: false, promotionPriority: 0, promotionUntil: null } },
     );
+
+    // Activate promotions whose start date has arrived, keeping
+    // the highest priority among overlapping active promotions.
+    const starting = await FeaturedAd.find({
+        isActive: true, startDate: { $lte: now }, endDate: { $gt: now },
+    }).lean();
+    const priority = { homepage: 3, top: 2, highlight: 1 };
+    for (const ad of starting) {
+        await Posts.updateOne(
+            { _id: ad.listingId, promotionPriority: { $lt: priority[ad.type] || 1 } },
+            { $set: { featured: true, promotionPriority: priority[ad.type] || 1, promotionUntil: ad.endDate } },
+        );
+    }
 
     if (disabled.modifiedCount || reset.modifiedCount) {
         console.log(

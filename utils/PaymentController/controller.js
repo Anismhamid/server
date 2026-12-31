@@ -107,10 +107,12 @@ module.exports = async (req, res) => {
              */
             const listing = await Posts.findById(listingId);
 
-            if (!listing) {
-                console.error('❌ Listing not found:', listingId);
-
-                return res.json({ received: true });
+            if (!listing || listing.status !== 'accepted') {
+                console.error('❌ Listing missing/not approved, refunding:', listingId);
+                if (session.payment_intent) {
+                    await stripe.refunds.create({ payment_intent: session.payment_intent }).catch((e) => console.error('Refund failed:', e.message));
+                }
+                return res.json({ received: true, refunded: true });
             }
 
             if (listing.seller.toString() !== userId.toString()) {
@@ -119,11 +121,6 @@ module.exports = async (req, res) => {
                 return res.json({ received: true });
             }
 
-            if (listing.status !== 'accepted') {
-                console.error('❌ Listing is not approved');
-
-                return res.json({ received: true });
-            }
 
             /*
              * Prevent duplicate webhook processing
@@ -131,6 +128,18 @@ module.exports = async (req, res) => {
             const existingAd = await FeaturedAd.findOne({
                 stripeSessionId: session.id,
             });
+
+            const overlapping = await FeaturedAd.findOne({
+                listingId, type, isActive: true,
+                startDate: { $lte: end }, endDate: { $gte: start },
+            });
+            if (overlapping) {
+                console.error('⚠️ Overlapping promotion, refunding duplicate:', session.id);
+                if (session.payment_intent) {
+                    await stripe.refunds.create({ payment_intent: session.payment_intent }).catch((e) => console.error('Refund failed:', e.message));
+                }
+                return res.json({ received: true, refunded: true });
+            }
 
             if (existingAd) {
                 console.log('⚠️ Session already processed:', session.id);
@@ -169,8 +178,9 @@ module.exports = async (req, res) => {
                 );
 
                 const priority = { homepage: 3, top: 2, highlight: 1 }[type] || 1;
-                const updatedPost = await Posts.findByIdAndUpdate(
-                    listingId,
+                const startsNow = start <= new Date();
+                const updatedPost = startsNow ? await Posts.findOneAndUpdate(
+                    { _id: listingId, promotionPriority: { $lt: priority } },
                     {
                         $set: {
                             featured: true,
@@ -182,7 +192,7 @@ module.exports = async (req, res) => {
                         new: true,
                         session: dbSession,
                     },
-                );
+                ) : null;
 
                 await dbSession.commitTransaction();
 

@@ -78,7 +78,7 @@ router.get('/', async (req, res) => {
         // Clear expired promotions so frame/badge/priority end
         // with the paid period even if the cron has not run.
         await Posts.updateMany(
-            { featured: true, promotionUntil: { $lt: new Date() } },
+            { promotionUntil: { $lt: new Date() }, $or: [{ featured: true }, { promotionPriority: { $gt: 0 } }] },
             { $set: { featured: false, promotionPriority: 0, promotionUntil: null } },
         );
 
@@ -602,20 +602,21 @@ router.put(
             }
 
             const wasRejected = post.status === 'rejected';
+            const needsReview = isOwner && ['rejected', 'accepted'].includes(post.status);
 
             // Update the existing discriminator document
             post.set(value);
 
             // Owner editing a rejected listing resubmits it for
             // review and staff are notified.
-            if (wasRejected && isOwner) {
+            if (needsReview) {
                 post.status = 'pending';
                 post.rejectionReason = '';
             }
 
             await post.save();
 
-            if (wasRejected && isOwner) {
+            if (needsReview) {
                 const io = req.app.get('io');
                 const staff = await Users.find({
                     role: { $in: ['Admin', 'Moderator'] },
@@ -625,7 +626,7 @@ router.put(
                     notifyUser(io, member._id, {
                         type: 'post_resubmitted',
                         title: 'إعلان معدل بانتظار المراجعة',
-                        body: `عدّل صاحب الإعلان "${post.product_name}" بعد رفضه، وهو بانتظار مراجعة جديدة.`,
+                        body: `عدّل صاحب الإعلان "${post.product_name}"، وهو بانتظار مراجعة جديدة.`,
                         postId: post._id,
                         data: { productName: post.product_name || '' },
                     }).catch(() => undefined);

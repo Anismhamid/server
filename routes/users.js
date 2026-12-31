@@ -853,9 +853,12 @@ router.post('/google', async (req, res) => {
 
 router.post('/google/link', auth, async (req, res) => {
     try {
-        const { credentialToken } = req.body;
+        const { credentialToken, currentPassword } = req.body;
         if (!credentialToken) {
             return sendError(res, 400, 'MISSING_GOOGLE_TOKEN', 'Missing token');
+        }
+        if (!currentPassword || typeof currentPassword !== 'string') {
+            return sendError(res, 400, 'CURRENT_PASSWORD_REQUIRED', 'Current password is required');
         }
 
         const payload = await verifyGoogleToken(credentialToken);

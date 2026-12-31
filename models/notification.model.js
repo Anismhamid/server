@@ -39,6 +39,8 @@ const notificationSchema = new mongoose.Schema(
                 'post_pending_review',
                 'post_liked',
                 'saved_search_match',
+                'post_resubmitted',
+                'report_action',
                 // Admin Center
                 'admin',
             ],
