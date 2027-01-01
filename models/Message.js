@@ -39,6 +39,20 @@ const messageSchema = new mongoose.Schema(
         fileUrl: String,
         fileType: String,
 
+        // Compact listing card attached to an interest message.
+        // Snapshot fields are derived by the server from the post,
+        // never trusted from the client.
+        postCard: {
+            postId: { type: mongoose.Schema.Types.ObjectId, ref: 'Posts' },
+            title: { type: String, maxlength: 200 },
+            category: { type: String, maxlength: 100 },
+            price: { type: Number, min: 0 },
+            priceFrom: { type: Number, min: 0 },
+            priceTo: { type: Number, min: 0 },
+            imageUrl: { type: String, maxlength: 500 },
+            urlPath: { type: String, maxlength: 500 },
+        },
+
         status: {
             type: String,
             enum: ['pending', 'sent', 'delivered', 'seen'],

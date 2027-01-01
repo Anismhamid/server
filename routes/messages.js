@@ -8,6 +8,7 @@ const { writeLimiter } = require('../middlewares/rateLimiter');
 const Users = require('../models/User');
 const Message = require('../models/Message');
 const Block = require('../models/Block');
+const Posts = require('../models/post');
 const MessageAuditLog = require('../models/MessageAuditLog');
 
 const { body, validationResult } = require('express-validator');
@@ -180,6 +181,8 @@ router.post(
             .optional()
             .isString()
             .isLength({ min: 1, max: 100 }),
+
+        body('postId').optional().isMongoId(),
     ],
 
     async (req, res) => {
@@ -206,6 +209,7 @@ router.post(
                 isImportant = false,
                 replyTo,
                 tempId,
+                postId,
             } = req.body;
 
             // Idempotency key: explicit clientMessageId, with
@@ -450,6 +454,64 @@ router.post(
             }
 
             // ==================================================
+            // Listing card (interest message)
+            //
+            // The client sends only postId; every displayed field
+            // is derived here from the stored post so a sender
+            // cannot spoof another listing's title/price/image.
+            // The card is only allowed when messaging that post's
+            // seller.
+            // ==================================================
+
+            let postCard;
+            if (postId) {
+                const post = await Posts.findById(postId)
+                    .select(
+                        'product_name category price priceFrom priceTo sale discount image seller status',
+                    )
+                    .populate('seller', 'slug')
+                    .lean()
+                    .catch(() => null);
+
+                if (!post || post.seller?._id?.toString() !== toUserId.toString()) {
+                    return res.status(400).json({
+                        success: false,
+                        code: 'INVALID_POST_CARD',
+                        message: 'Listing card does not match recipient',
+                    });
+                }
+
+                const finalPrice =
+                    post.sale && post.discount > 0
+                        ? Math.round(post.price * (1 - post.discount / 100))
+                        : post.price;
+                const slug = String(post.product_name || '')
+                    .normalize('NFKC')
+                    .toLowerCase()
+                    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+                    .replace(/[^\p{L}\p{N}]+/gu, '-')
+                    .replace(/^-+|-+$/g, '')
+                    .slice(0, 60)
+                    .replace(/-+$/g, '');
+                const postSlug = slug ? `${slug}-${post._id}` : String(post._id);
+                const sellerSlug = post.seller?.slug;
+
+                postCard = {
+                    postId: post._id,
+                    title: post.product_name,
+                    category: post.category,
+                    ...(finalPrice > 0 ? { price: finalPrice } : {}),
+                    ...(post.priceFrom > 0 ? { priceFrom: post.priceFrom } : {}),
+                    ...(post.priceTo > 0 ? { priceTo: post.priceTo } : {}),
+                    ...(post.image?.url ? { imageUrl: post.image.url } : {}),
+                    urlPath:
+                        sellerSlug && post.category
+                            ? `/${encodeURIComponent(sellerSlug)}/posts/${encodeURIComponent(post.category)}/${encodeURIComponent(postSlug)}`
+                            : `/posts/${encodeURIComponent(postSlug)}`,
+                };
+            }
+
+            // ==================================================
             // Create message
             // ==================================================
 
@@ -462,6 +524,7 @@ router.post(
                 warning,
                 isImportant,
                 replyTo: validReplyTo,
+                ...(postCard ? { postCard } : {}),
                 roomId,
                 ...(clientMessageId ? { clientMessageId } : {}),
 
