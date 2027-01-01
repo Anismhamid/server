@@ -19,6 +19,7 @@ const rateLimit = require('express-rate-limit');
 const { setAuthCookie, clearAuthCookie } = require('../utils/authCookie');
 const optionalAuth = require('../middlewares/optionalAuth');
 const { notifyUser } = require('../services/notify');
+const presence = require('../sockets/presence');
 const sendWelcome = (io, user) => notifyUser(io, user._id, {
     type: 'welcome',
     title: '🎉 أهلاً فيك بصفقة — نورتنا!',
@@ -93,8 +94,8 @@ const generateToken = (user) => {
                 houseNumber: user.address?.houseNumber,
             },
 
-            // Online / Offline
-            status: user.status,
+            // Online / Offline (live socket presence)
+            status: presence.isOnline(user._id),
 
             // حالة الحساب
             accountStatus: user.accountStatus,
@@ -421,7 +422,9 @@ router.post('/', loginLimiter, async (req, res) => {
 
             registeredAt: new Date(),
 
-            status: true,
+            // Presence comes from sockets: offline until the
+            // new user's first socket connects.
+            status: false,
 
             accountStatus: 'active',
 
@@ -449,14 +452,11 @@ router.post('/', loginLimiter, async (req, res) => {
             console.error('Verification email failed:', mailError);
         }
 
-        // socket
         const io = req.app.get('io');
-        if (io) {
-            io.emit('user:registered', {
-                userId: user._id,
-                name: user.name,
-            });
-        }
+        presence.emitToStaff('user:registered', {
+            userId: user._id.toString(),
+            name: user.name,
+        });
         sendWelcome(io, user);
 
         // create token
@@ -565,23 +565,13 @@ router.post('/login', loginLimiter, async (req, res) => {
         }
 
         user.activity.push(new Date().toLocaleString());
-        user.status = true;
+        // Online is set by the socket connection, not login.
 
         await user.save();
 
-        // io
-        const io = req.app.get('io');
-        if (io) {
-            io.emit('user:newUserLoggedIn', {
-                userId: user._id,
-                status: user.status,
-            });
-
-            io.emit('user:statusChanged', {
-                userId: user._id.toString(),
-                status: user.status,
-            });
-        }
+        presence.emitToStaff('user:newUserLoggedIn', {
+            userId: user._id.toString(),
+        });
 
         const token = generateToken(user);
         setAuthCookie(res, token);
@@ -716,25 +706,15 @@ router.post('/google', async (req, res) => {
 
             user.activity.push(new Date().toLocaleString('he-IL'));
 
-            user.status = true;
-
+            // Online is set by the socket connection, not login.
             await user.save();
 
             const token = generateToken(user);
 
-            if (io) {
-                io.emit('user:newUserLoggedIn', {
-                    userId: user._id,
-                    role: user.role,
-                    slug: user.slug,
-                    status: user.status,
-                });
-
-                io.emit('user:statusChanged', {
-                    userId: user._id.toString(),
-                    status: user.status,
-                });
-            }
+            presence.emitToStaff('user:newUserLoggedIn', {
+                userId: user._id.toString(),
+                slug: user.slug,
+            });
 
             setAuthCookie(res, token);
 
@@ -802,7 +782,7 @@ router.post('/google', async (req, res) => {
             activity: [new Date().toLocaleString('he-IL')],
             registeredAt: new Date(),
             googleId: payload.sub,
-            status: true,
+            status: false,
 
             accountStatus: 'active',
 
@@ -820,14 +800,12 @@ router.post('/google', async (req, res) => {
         await user.save();
         sendWelcome(io, user);
 
-        if (io) {
-            io.emit('user:registered', {
-                id: user._id,
-                name: user.name,
-                role: user.role,
-                slug: user.slug,
-            });
-        }
+        presence.emitToStaff('user:registered', {
+            id: user._id.toString(),
+            userId: user._id.toString(),
+            name: user.name,
+            slug: user.slug,
+        });
 
         const token = generateToken(user);
         setAuthCookie(res, token);
@@ -956,6 +934,8 @@ router.get('/me', optionalAuth, async (req, res) => {
             });
         }
 
+        user.status = presence.isOnline(user._id);
+
         return res.status(200).json({
             success: true,
             user,
@@ -983,6 +963,9 @@ router.get(
     async (req, res) => {
         try {
             const users = await User.find().select('-password -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion').lean();
+            for (const listedUser of users) {
+                listedUser.status = presence.isOnline(listedUser._id);
+            }
 
             if (!users.length) {
                 return sendError(res, 404, 'NO_USERS', 'No users found yet');
@@ -1011,7 +994,7 @@ router.get('/customer/:slug', async (req, res) => {
         const { slug } = req.params;
 
         const found = await User.findOne({ slug })
-            .select('_id name slug image role status createdAt phone email privacy')
+            .select('_id name slug image role status lastSeen createdAt phone email privacy')
             .lean();
         if (!found) {
             return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
@@ -1019,6 +1002,7 @@ router.get('/customer/:slug', async (req, res) => {
 
         // Phone/email are only public when the owner opted in.
         const { phone, email, privacy, ...user } = found;
+        user.status = presence.isOnline(user._id);
         if (privacy?.showPhoneOnProfile) user.phone = phone;
         if (privacy?.showEmailOnProfile) user.email = email;
 
@@ -1131,11 +1115,12 @@ router.get(
                 );
             }
 
-            const user = await User.findById(userId).select('-password -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion');
+            const user = await User.findById(userId).select('-password -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion').lean();
             if (!user) {
                 return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
             }
 
+            user.status = presence.isOnline(user._id);
             return res.status(200).send(user);
         } catch (error) {
             console.error('Get user error:', error);
@@ -1215,15 +1200,15 @@ router.patch('/role/:userId', auth, requirePermission('canManageRoles'), require
             return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
         }
 
-        // 6. Notify connected clients
-        const io = req.app.get('io');
-
-        if (io) {
-            io.emit('user:roleChanged', {
-                userId: user._id.toString(),
-                role: user.role,
-            });
-        }
+        // 6. Notify staff and the affected user only, then
+        // drop their sockets: tokenVersion was bumped, so the
+        // old session (and its cached role) must end now.
+        presence.emitToStaffAndUser(
+            'user:roleChanged',
+            { userId: user._id.toString(), role: user.role },
+            user._id,
+        );
+        presence.disconnectUserSockets(user._id, 'role_changed');
 
         return res.status(200).json({
             success: true,
@@ -1466,6 +1451,11 @@ router.patch(
                 setAuthCookie(res, generateToken(user));
             }
 
+            // Every existing socket was authenticated with the
+            // old tokenVersion: end them all (the current user
+            // reconnects with the re-issued cookie).
+            presence.disconnectUserSockets(user._id, 'password_changed');
+
             return res.status(200).json({
                 success: true,
                 message: 'Password updated successfully',
@@ -1511,6 +1501,11 @@ router.delete(
             if (!user) {
                 return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
             }
+
+            // End live sockets and notify interested parties
+            // while conversation partners still exist.
+            await presence.markOffline(userId);
+            presence.disconnectUserSockets(userId, 'account_deleted');
 
             // 1. messages
             const deletedMessages = await Message.deleteMany({
@@ -1566,7 +1561,6 @@ router.patch(
     requirePermission('canUseAccount'),
     async (req, res) => {
         try {
-            const io = req.app.get('io');
             const { userId } = req.params;
             const { status } = req.body;
 
@@ -1592,31 +1586,35 @@ router.patch(
                 );
             }
 
+            // Presence is derived from live sockets and cannot
+            // be set by hand: this endpoint now just re-syncs
+            // the DB mirror and re-notifies interested parties
+            // (kept for older clients that still call it).
+            const online = presence.isOnline(userId);
+            const lastSeen = online ? undefined : new Date();
+
             const updatedUser = await User.findByIdAndUpdate(
                 userId,
-                { status },
+                {
+                    $set: {
+                        status: online,
+                        ...(online ? {} : { lastSeen }),
+                    },
+                },
                 { new: true },
             )
                 .select('-password -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion')
                 .lean();
 
-            // ✅ إصلاح: null check قبل الوصول إلى name
             if (!updatedUser) {
                 return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
             }
 
-            console.log(
-                chalk.red(
-                    `user-${updatedUser.name?.first} to-${updatedUser.status}`,
-                ),
+            await presence.broadcastStatus(
+                updatedUser._id,
+                online,
+                online ? null : lastSeen,
             );
-
-            if (io) {
-                io.emit('user:statusChanged', {
-                    userId: updatedUser._id.toString(),
-                    status: updatedUser.status,
-                });
-            }
 
             return res.status(200).send(updatedUser);
         } catch (error) {
@@ -1668,7 +1666,11 @@ router.patch(
             const update =
                 accountStatus === 'disabled'
                     ? {
-                          $set: { accountStatus, status: false },
+                          $set: {
+                              accountStatus,
+                              status: false,
+                              lastSeen: new Date(),
+                          },
                           // Invalidate every existing session; re-enabling
                           // the account must not resurrect old tokens.
                           $inc: { tokenVersion: 1 },
@@ -1686,20 +1688,23 @@ router.patch(
                 return sendError(res, 404, 'USER_NOT_FOUND', 'User not found');
             }
 
-            const io = req.app.get('io');
-
-            if (io) {
-                io.emit('user:accountStatusChanged', {
+            presence.emitToStaffAndUser(
+                'user:accountStatusChanged',
+                {
                     userId: user._id.toString(),
                     accountStatus: user.accountStatus,
-                });
+                },
+                user._id,
+            );
 
-                if (accountStatus === 'disabled') {
-                    io.emit('user:statusChanged', {
-                        userId: user._id.toString(),
-                        status: false,
-                    });
-                }
+            if (accountStatus === 'disabled') {
+                // Ends every live socket; the disconnect path
+                // broadcasts offline + lastSeen to interested
+                // parties (partners / subscribers / staff).
+                presence.disconnectUserSockets(
+                    user._id,
+                    'account_disabled',
+                );
             }
 
             return res.status(200).json({
@@ -1802,15 +1807,13 @@ router.post('/logout', async (req, res) => {
                     algorithms: ['HS256'],
                 });
 
-                const io = req.app.get('io');
-
                 // Revoke the token server-side too: clearing the
                 // cookie alone left a copied token valid for 7 days.
                 // This ends the user's sessions on all devices.
                 const user = await User.findByIdAndUpdate(
                     decoded._id,
                     {
-                        $set: { status: false },
+                        $set: { status: false, lastSeen: new Date() },
                         $inc: { tokenVersion: 1 },
                     },
                     { new: true },
@@ -1818,11 +1821,10 @@ router.post('/logout', async (req, res) => {
                     .select('-password -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion')
                     .lean();
 
-                if (user && io) {
-                    io.emit('user:statusChanged', {
-                        userId: user._id.toString(),
-                        status: false,
-                    });
+                if (user) {
+                    // Drop every socket on every device; offline
+                    // is broadcast to interested parties only.
+                    presence.disconnectUserSockets(user._id, 'logout');
                 }
             } catch (verifyError) {
                 console.warn('Logout: token invalid, clearing cookie anyway');

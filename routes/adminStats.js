@@ -6,6 +6,7 @@ const { requireRole } = require('../middlewares/userPermissions');
 const Post = require('../models/post');
 const User = require('../models/User');
 const Report = require('../models/Report');
+const presence = require('../sockets/presence');
 
 const router = express.Router();
 
@@ -256,9 +257,6 @@ router.get(
                                     ],
                                 },
                             },
-                            online: {
-                                $sum: { $cond: ['$status', 1, 0] },
-                            },
                             admins: {
                                 $sum: {
                                     $cond: [
@@ -360,7 +358,6 @@ router.get(
                 total: 0,
                 newToday: 0,
                 newMonth: 0,
-                online: 0,
                 admins: 0,
                 moderators: 0,
                 clients: 0,
@@ -389,7 +386,8 @@ router.get(
                     ),
                     newProductsToday,
                     newProductsMonth,
-                    onlineUsers: users.online,
+                    // Live socket presence, not the DB mirror.
+                    onlineUsers: presence.onlineCount(),
                     totalUsers: users.total,
                     newUsersToday: users.newToday,
                     newUsersMonth: users.newMonth,

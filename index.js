@@ -12,6 +12,8 @@ const expressRoutes = require('express-list-routes');
 
 const app = require('./app');
 const Users = require('./models/User');
+const Block = require('./models/Block');
+const presence = require('./sockets/presence');
 
 // Cors origins from .env
 const { isAllowedOrigin } = require('./config/allowOrigins');
@@ -19,9 +21,6 @@ const { isAllowedOrigin } = require('./config/allowOrigins');
 setServers(['1.1.1.1', '8.8.8.8']);
 
 const connectDB = require('./config/db');
-
-// MongoDB connection
-connectDB();
 
 // Create HTTP server
 const httpServer = createServer(app);
@@ -148,10 +147,12 @@ io.use(async (socket, next) => {
 // CONNECTED USERS
 // ======================================================
 
-const connectedUsers = new Map();
+presence.initPresence(io);
 
 app.set('io', io);
-app.set('connectedUsers', connectedUsers);
+// Back-compat handle: userId -> Set<socketId>, owned by presence.
+app.set('connectedUsers', presence.socketsByUser);
+app.set('presence', presence);
 
 // ======================================================
 // SOCKET CONNECTION
@@ -163,39 +164,113 @@ io.on('connection', (socket) => {
 
     console.log(`🔌 Socket connected: ${userId} (${role})`);
 
-    // ==================================================
-    // User room
-    // ==================================================
-
     socket.join(userId);
-
-    console.log(`🏠 User room joined: ${userId}`);
-
-    // ==================================================
-    // Connected users
-    // Keep this only for presence / online status
-    // ==================================================
-
-    const sockets = connectedUsers.get(userId) || [];
-
-    if (!sockets.includes(socket.id)) {
-        sockets.push(socket.id);
-    }
-
-    connectedUsers.set(userId, sockets);
-
-    console.log(`👤 User ${userId} sockets:`, sockets);
-
-    // ==================================================
-    // Admin / Moderator
-    // ==================================================
 
     if (role === 'Admin' || role === 'Moderator') {
         socket.join('admins');
     }
 
+    // Presence is derived from live sockets: online while at
+    // least one tab/device is connected; the last disconnect
+    // flips offline + lastSeen. Registration/login alone do
+    // not mark a user online — connecting does.
+    presence.registerSocket(socket);
+
     // ==================================================
-    // Typing — Secure
+    // Presence subscription: a client viewing a profile /
+    // chat header can subscribe to specific users and gets
+    // their current snapshot immediately, then updates.
+    // (Conversation partners and staff are notified without
+    // subscribing.)
+    // ==================================================
+
+    const presenceTargets = (payload = {}) => {
+        if (typeof payload === 'string') payload = { userId: payload };
+        if (Array.isArray(payload)) payload = { userIds: payload };
+        const raw = Array.isArray(payload.userIds)
+            ? payload.userIds
+            : [payload.userId || payload.to].filter(Boolean);
+        return [...new Set(raw.map(String))]
+            .filter((id) => mongoose.isValidObjectId(id))
+            .slice(0, 100);
+    };
+
+    socket.on('presence:subscribe', async (payload, ack) => {
+        const targets = presenceTargets(payload);
+        const snapshots = [];
+        for (const targetId of targets) {
+            socket.join(`presence:${targetId}`);
+            try {
+                snapshots.push(await presence.presenceSnapshot(targetId));
+            } catch {
+                snapshots.push({
+                    userId: targetId,
+                    status: presence.isOnline(targetId),
+                    online: presence.isOnline(targetId),
+                    lastSeen: null,
+                });
+            }
+        }
+        for (const snapshot of snapshots) {
+            socket.emit('user:statusChanged', snapshot);
+        }
+        if (typeof ack === 'function') ack({ success: true, snapshots });
+    });
+
+    socket.on('presence:unsubscribe', (payload) => {
+        for (const targetId of presenceTargets(payload)) {
+            socket.leave(`presence:${targetId}`);
+        }
+    });
+
+    // ==================================================
+    // Active chat: the client reports which conversation
+    // is open on this socket, so message push can be
+    // suppressed while the recipient is looking at it.
+    // Several aliases are accepted; payload may carry
+    // withUserId / otherUserId / to / userId, or a roomId
+    // of the form "<idA>_<idB>".
+    // ==================================================
+
+    const activeChatTarget = (payload = {}) => {
+        if (typeof payload === 'string') return payload;
+        if (Array.isArray(payload.activeChats) && payload.activeChats.length) {
+            return payload.activeChats;
+        }
+        const direct =
+            payload.activeChat ||
+            payload.withUserId ||
+            payload.otherUserId ||
+            payload.to ||
+            payload.userId;
+        if (direct) return direct;
+        if (typeof payload.roomId === 'string') {
+            return payload.roomId
+                .split('_')
+                .find((part) => part && part !== userId);
+        }
+        return null;
+    };
+
+    const onChatOpen = (payload) => {
+        presence.setActiveChat(socket, activeChatTarget(payload || {}));
+    };
+    const onChatClose = () => presence.setActiveChat(socket, null);
+
+    socket.on('chat:open', onChatOpen);
+    socket.on('conversation:open', onChatOpen);
+    socket.on('activeChat:set', onChatOpen);
+    socket.on('user:activeChat', onChatOpen);
+    socket.on('chat:activeChat', onChatOpen);
+    socket.on('activeChat', onChatOpen);
+    socket.on('chat:close', onChatClose);
+    socket.on('conversation:close', onChatClose);
+    socket.on('activeChat:clear', onChatClose);
+
+    // ==================================================
+    // Typing — permission, block check, rate limited.
+    // Block results are cached briefly per pair so typing
+    // bursts do not hammer the database.
     // ==================================================
 
     const canSendTyping = () => {
@@ -205,33 +280,33 @@ io.on('connection', (socket) => {
         );
     };
 
-    socket.on('user:typing', ({ to } = {}) => {
-        if (!canSendTyping()) return;
+    const typingState = {
+        lastTypingAt: 0,
+        lastStopTypingAt: 0,
+    };
 
-        if (!mongoose.isValidObjectId(to)) return;
+    const handleTyping =
+        (event, minIntervalMs) =>
+        async ({ to, toUserId, otherUserId } = {}) => {
+            to = to || toUserId || otherUserId;
+            if (!canSendTyping()) return;
+            if (!mongoose.isValidObjectId(to)) return;
+            const targetId = to.toString();
+            if (targetId === userId) return;
 
-        if (to.toString() === userId) return;
+            const now = Date.now();
+            const stateKey =
+            event === 'user:typing' ? 'lastTypingAt' : 'lastStopTypingAt';
+            if (now - typingState[stateKey] < minIntervalMs) return;
+            typingState[stateKey] = now;
 
-        io.to(to.toString()).emit('user:typing', {
-            from: userId,
-        });
-    });
+            if (await isBlockedCached(userId, targetId)) return;
 
-    // ==================================================
-// Stop Typing — Secure
-// ==================================================
+            io.to(targetId).emit(event, { from: userId });
+    };
 
-socket.on('user:stopTyping', ({ to } = {}) => {
-    if (!canSendTyping()) return;
-
-    if (!mongoose.isValidObjectId(to)) return;
-
-    if (to.toString() === userId) return;
-
-    io.to(to.toString()).emit('user:stopTyping', {
-        from: userId,
-    });
-});
+    socket.on('user:typing', handleTyping('user:typing', 700));
+    socket.on('user:stopTyping', handleTyping('user:stopTyping', 200));
 
     // ==================================================
     // IMPORTANT:
@@ -241,26 +316,55 @@ socket.on('user:stopTyping', ({ to } = {}) => {
     // is responsible for DB + Socket notification.
     // ==================================================
 
-    // ==================================================
-    // Disconnect
-    // ==================================================
-
     socket.on('disconnect', (reason) => {
         console.log(`🔌 Socket disconnected: ${userId} - ${reason}`);
-
-        const ids = connectedUsers.get(userId) || [];
-
-        const remainingIds = ids.filter((id) => id !== socket.id);
-
-        if (remainingIds.length > 0) {
-            connectedUsers.set(userId, remainingIds);
-        } else {
-            connectedUsers.delete(userId);
-        }
-
-        console.log(`👤 User ${userId} remaining sockets:`, remainingIds);
+        // Only the last socket flips the user offline.
+        presence.unregisterSocket(socket);
     });
 });
+
+// Short-lived block cache for typing checks.
+const blockCache = new Map(); // "idA_idB" (sorted) -> { blocked, expiresAt }
+
+async function isBlockedCached(userA, userB) {
+    const key = [userA.toString(), userB.toString()].sort().join('_');
+    const cached = blockCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return cached.blocked;
+
+    let blocked = false;
+    try {
+        blocked = Boolean(
+            await Block.exists({
+                $or: [
+                    { blockerId: userA, blockedId: userB },
+                    { blockerId: userB, blockedId: userA },
+                ],
+                $and: [
+                    {
+                        $or: [
+                            { isPermanent: true },
+                            { expiresAt: null },
+                            { expiresAt: { $gt: new Date() } },
+                        ],
+                    },
+                ],
+            }),
+        );
+    } catch (error) {
+        console.error('Typing block check failed:', error.message);
+        // Fail closed: do not relay typing on a lookup error.
+        blocked = true;
+    }
+
+    if (blockCache.size > 1000) {
+        const now = Date.now();
+        for (const [cacheKey, entry] of blockCache) {
+            if (entry.expiresAt <= now) blockCache.delete(cacheKey);
+        }
+    }
+    blockCache.set(key, { blocked, expiresAt: Date.now() + 30000 });
+    return blocked;
+}
 
 // ======================================================
 // START SERVER
@@ -268,9 +372,17 @@ socket.on('user:stopTyping', ({ to } = {}) => {
 
 const PORT = process.env.PORT || 8000;
 
-httpServer.listen(PORT, '0.0.0.0', () =>
-    console.log(chalk.greenBright(`Server running on port ${PORT}`)),
-);
+(async () => {
+    await connectDB();
+    // No sockets survive a restart: clear stale online flags
+    // before accepting connections.
+    await presence.resetStalePresence().catch((error) =>
+        console.error('Presence reset failed:', error.message),
+    );
+    httpServer.listen(PORT, '0.0.0.0', () =>
+        console.log(chalk.greenBright(`Server running on port ${PORT}`)),
+    );
+})();
 
 if (process.env.NODE_ENV === 'development') {
     console.log(chalk.bgWhite.red.bold('App is running in Development mode'));

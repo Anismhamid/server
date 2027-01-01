@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 
 const auth = require('../middlewares/auth');
@@ -12,6 +13,20 @@ const MessageAuditLog = require('../models/MessageAuditLog');
 const { body, validationResult } = require('express-validator');
 
 const firebase = require('../config/firebase');
+const presence = require('../sockets/presence');
+
+// Only public profile fields may ride along with a message.
+// Never email / role / accountStatus.
+const SAFE_USER_FIELDS = 'name image slug status lastSeen';
+
+// DB status mirrors socket presence, but the live socket
+// count is the truth if the two ever disagree.
+function applyLivePresence(userObj) {
+    if (userObj && userObj._id) {
+        userObj.status = presence.isOnline(userObj._id);
+    }
+    return userObj;
+}
 
 const {
     requirePermission,
@@ -160,6 +175,11 @@ router.post(
         body('replyTo').optional().isString(),
 
         body('tempId').optional().isString().isLength({ max: 100 }),
+
+        body('clientMessageId')
+            .optional()
+            .isString()
+            .isLength({ min: 1, max: 100 }),
     ],
 
     async (req, res) => {
@@ -188,6 +208,12 @@ router.post(
                 tempId,
             } = req.body;
 
+            // Idempotency key: explicit clientMessageId, with
+            // the older tempId accepted as the same key (the
+            // client generates a unique tempId per send).
+            const clientMessageId =
+                req.body.clientMessageId || tempId || null;
+
             if (!message.trim() && !fileUrl) {
                 return res.status(400).json({
                     success: false,
@@ -213,6 +239,40 @@ router.post(
             }
 
             const fromUserId = req.payload._id;
+
+            // Idempotent retry: the same clientMessageId from
+            // the same sender returns the original message
+            // without re-emitting or re-pushing.
+            if (clientMessageId) {
+                const existing = await Message.findOne({
+                    from: fromUserId,
+                    clientMessageId,
+                })
+                    .populate('from', SAFE_USER_FIELDS)
+                    .populate('to', SAFE_USER_FIELDS)
+                    .populate('replyTo', 'message from to')
+                    .lean();
+                if (existing) {
+                    if (existing.to?._id?.toString() !== toUserId.toString()) {
+                        return res.status(409).json({
+                            success: false,
+                            code: 'CLIENT_MESSAGE_ID_CONFLICT',
+                            message:
+                                'clientMessageId already used for another recipient',
+                        });
+                    }
+                    applyLivePresence(existing.from);
+                    applyLivePresence(existing.to);
+                    return res.status(200).json({
+                        success: true,
+                        deduplicated: true,
+                        message: {
+                            ...existing,
+                            ...(tempId ? { tempId } : {}),
+                        },
+                    });
+                }
+            }
 
             // ==================================================
             // Cannot message yourself
@@ -288,7 +348,7 @@ router.post(
 
             const toUser = await Users.findById(toUserId)
                 .select(
-                    'role accountStatus permissions pushTokens name email image status slug',
+                    'role accountStatus permissions pushTokens name image status slug lastSeen',
                 )
                 .lean();
 
@@ -403,28 +463,52 @@ router.post(
                 isImportant,
                 replyTo: validReplyTo,
                 roomId,
+                ...(clientMessageId ? { clientMessageId } : {}),
 
                 // Message exists on server and is
                 // delivered to the recipient transport.
                 status: 'delivered',
             });
 
-            await newMessage.save();
+            try {
+                await newMessage.save();
+            } catch (saveError) {
+                // Concurrent retry won the unique index race:
+                // return the message that was actually stored.
+                if (saveError.code === 11000 && clientMessageId) {
+                    const existing = await Message.findOne({
+                        from: fromUserId,
+                        clientMessageId,
+                    })
+                        .populate('from', SAFE_USER_FIELDS)
+                        .populate('to', SAFE_USER_FIELDS)
+                        .populate('replyTo', 'message from to')
+                        .lean();
+                    if (existing) {
+                        applyLivePresence(existing.from);
+                        applyLivePresence(existing.to);
+                        return res.status(200).json({
+                            success: true,
+                            deduplicated: true,
+                            message: {
+                                ...existing,
+                                ...(tempId ? { tempId } : {}),
+                            },
+                        });
+                    }
+                }
+                throw saveError;
+            }
 
             // ==================================================
             // Populate message
             // ==================================================
 
             const populatedMessage = await Message.findById(newMessage._id)
-                .populate(
-                    'from',
-                    'name email role image status slug accountStatus',
-                )
-                .populate(
-                    'to',
-                    'name email role image status slug accountStatus',
-                )
-                .populate('replyTo', 'message from to');
+                .populate('from', SAFE_USER_FIELDS)
+                .populate('to', SAFE_USER_FIELDS)
+                .populate('replyTo', 'message from to')
+                .lean();
 
             if (!populatedMessage) {
                 return res.status(500).json({
@@ -434,97 +518,17 @@ router.post(
                 });
             }
 
+            applyLivePresence(populatedMessage.from);
+            applyLivePresence(populatedMessage.to);
+
             const senderPayload = {
-                ...populatedMessage.toObject(),
+                ...populatedMessage,
                 ...(tempId ? { tempId } : {}),
             };
 
             // ==================================================
-            // Firebase Push Notification
-            // ==================================================
-
-            if (toUser.pushTokens?.length > 0) {
-                try {
-                    const senderName =
-                        fromUser?.name?.first ||
-                        fromUser?.firstName ||
-                        fromUser?.name ||
-                        'مستخدم صفقة';
-
-                    const response =
-                        await firebase.messaging.sendEachForMulticast({
-                            tokens: toUser.pushTokens,
-
-                            notification: {
-                                title: `رسالة من ${senderName}`,
-                                body: message || '📎 مرفق',
-                            },
-
-                            data: {
-                                type: 'chat',
-                                messageId: String(newMessage._id),
-                                senderId: String(fromUserId),
-                            },
-
-                            android: {
-                                priority: 'high',
-
-                                notification: {
-                                    channelId: 'chat',
-                                    sound: 'notification',
-                                },
-                            },
-                        });
-
-                    console.log(
-                        '📱 FCM sent:',
-                        response.successCount,
-                        '/',
-                        toUser.pushTokens.length,
-                    );
-
-                    // ==================================================
-                    // Remove invalid tokens
-                    // ==================================================
-
-                    const invalidTokens = [];
-
-                    response.responses.forEach((result, index) => {
-                        if (!result.success) {
-                            const errorCode = result.error?.code;
-
-                            if (
-                                errorCode ===
-                                    'messaging/registration-token-not-registered' ||
-                                errorCode ===
-                                    'messaging/invalid-registration-token'
-                            ) {
-                                invalidTokens.push(toUser.pushTokens[index]);
-                            }
-                        }
-                    });
-
-                    if (invalidTokens.length > 0) {
-                        await Users.findByIdAndUpdate(toUserId, {
-                            $pull: {
-                                pushTokens: {
-                                    $in: invalidTokens,
-                                },
-                            },
-                        });
-
-                        console.log(
-                            '🧹 Removed invalid FCM tokens:',
-                            invalidTokens.length,
-                        );
-                    }
-                } catch (error) {
-                    console.error('❌ FCM send error:', error.message);
-                }
-            }
-
-            // ==================================================
-            // Socket.IO
+            // Socket.IO first: the live broadcast must never
+            // wait on push delivery.
             // ==================================================
 
             const io = req.app.get('io');
@@ -532,46 +536,86 @@ router.post(
             if (!io) {
                 console.error('❌ Socket.IO instance unavailable');
             } else {
-                // ==================================================
-                // Recipient
-                // ==================================================
-
                 emitToUser(io, toUserId, 'message:received', populatedMessage);
-
-                console.log(
-                    `📨 message:received → ${toUserId} | message=${newMessage._id}`,
-                );
-
-                // ==================================================
-                // Sender / Other sender devices
-                // ==================================================
 
                 emitToUser(io, fromUserId, 'message:sent', senderPayload);
 
-                console.log(
-                    `📤 message:sent → ${fromUserId} | message=${newMessage._id}`,
-                );
-
-                // ==================================================
-                // Conversation unread count
-                // ==================================================
-
+                // Unread for the recipient, excluding messages
+                // they deleted from their side.
                 const unreadCount = await Message.countDocuments({
                     to: toUserId,
                     from: fromUserId,
-                    status: {
-                        $ne: 'seen',
-                    },
+                    status: { $ne: 'seen' },
+                    deletedFor: { $ne: toUserId },
                 });
 
                 emitToUser(io, toUserId, 'message:unreadCount', {
                     userId: fromUserId.toString(),
                     count: unreadCount,
                 });
+            }
 
-                console.log(
-                    `🔔 unreadCount → user=${toUserId} from=${fromUserId} count=${unreadCount}`,
-                );
+            // ==================================================
+            // Firebase push — fire-and-forget, generic preview
+            // only (never the message text), and skipped while
+            // the recipient is online looking at this chat.
+            // ==================================================
+
+            const recipientViewingChat =
+                presence.isOnline(toUserId) &&
+                presence.isViewingChat(toUserId, fromUserId);
+
+            if (toUser.pushTokens?.length > 0 && !recipientViewingChat) {
+                const senderName =
+                    fromUser?.name?.first || 'مستخدم صفقة';
+                const tokens = toUser.pushTokens;
+
+                firebase.messaging
+                    .sendEachForMulticast({
+                        tokens,
+                        notification: {
+                            title: `رسالة جديدة من ${senderName}`,
+                            body: fileUrl
+                                ? 'أرسل لك مرفقاً في صفقة'
+                                : 'لديك رسالة جديدة في صفقة',
+                        },
+                        data: {
+                            type: 'chat',
+                            messageId: String(newMessage._id),
+                            senderId: String(fromUserId),
+                        },
+                        android: {
+                            priority: 'high',
+                            notification: {
+                                channelId: 'chat',
+                                sound: 'notification',
+                            },
+                        },
+                    })
+                    .then(async (response) => {
+                        const invalidTokens = tokens.filter(
+                            (_, index) => {
+                                const code =
+                                    response.responses[index]?.error?.code;
+                                return (
+                                    code ===
+                                        'messaging/registration-token-not-registered' ||
+                                    code ===
+                                        'messaging/invalid-registration-token'
+                                );
+                            },
+                        );
+                        if (invalidTokens.length > 0) {
+                            await Users.findByIdAndUpdate(toUserId, {
+                                $pull: {
+                                    pushTokens: { $in: invalidTokens },
+                                },
+                            });
+                        }
+                    })
+                    .catch((error) =>
+                        console.error('❌ FCM send error:', error.message),
+                    );
             }
 
             // ==================================================
@@ -650,9 +694,14 @@ router.get(
                 })
                 .skip(skip)
                 .limit(limit)
-                .populate('from', 'name image slug')
-                .populate('to', 'name image slug')
+                .populate('from', SAFE_USER_FIELDS)
+                .populate('to', SAFE_USER_FIELDS)
                 .lean();
+
+            for (const msg of messages) {
+                applyLivePresence(msg.from);
+                applyLivePresence(msg.to);
+            }
 
             // ==================================================
             // Unread count
@@ -664,6 +713,7 @@ router.get(
                 status: {
                     $ne: 'seen',
                 },
+                deletedFor: { $ne: userId },
             });
 
             // ==================================================
@@ -733,6 +783,7 @@ router.patch(
                     status: {
                         $ne: 'seen',
                     },
+                    deletedFor: { $ne: toUserId },
                 },
                 {
                     $set: {
@@ -857,92 +908,95 @@ router.get(
             );
 
             // ==================================================
-            // Get messages
+            // Aggregate per conversation: latest message and
+            // unread count only — never load the full history.
+            // Messages deleted for this user are excluded, so
+            // they neither surface nor count as unread.
             // ==================================================
 
-            const messages = await Message.find({
-                $or: [
-                    {
-                        from: userId,
+            const userObjectId = new mongoose.Types.ObjectId(userId);
+            const blockedObjectIds = [...blockedUserIds]
+                .filter((id) => mongoose.isValidObjectId(id))
+                .map((id) => new mongoose.Types.ObjectId(id));
+
+            const rows = await Message.aggregate([
+                {
+                    $match: {
+                        $or: [{ from: userObjectId }, { to: userObjectId }],
+                        deletedFor: { $ne: userObjectId },
                     },
-                    {
-                        to: userId,
+                },
+                {
+                    $addFields: {
+                        otherUserId: {
+                            $cond: [
+                                { $eq: ['$from', userObjectId] },
+                                '$to',
+                                '$from',
+                            ],
+                        },
                     },
-                ],
-                deletedFor: { $ne: userId },
-            })
-                .sort({
-                    createdAt: -1,
-                })
-                .populate('from', 'name image status slug')
-                .populate('to', 'name image status slug');
+                },
+                { $match: { otherUserId: { $nin: blockedObjectIds } } },
+                { $sort: { createdAt: -1, _id: -1 } },
+                {
+                    $group: {
+                        _id: '$otherUserId',
+                        lastMessage: { $first: '$$ROOT' },
+                        unreadCount: {
+                            $sum: {
+                                $cond: [
+                                    {
+                                        $and: [
+                                            { $eq: ['$to', userObjectId] },
+                                            { $ne: ['$status', 'seen'] },
+                                        ],
+                                    },
+                                    1,
+                                    0,
+                                ],
+                            },
+                        },
+                    },
+                },
+                { $sort: { 'lastMessage.createdAt': -1 } },
+            ]);
 
-            // ==================================================
-            // Build conversations
-            // ==================================================
+            // Public profile fields for the partners (and self,
+            // to keep lastMessage.from/to populated as before).
+            const profileIds = [
+                ...new Set([...rows.map((row) => String(row._id)), userId]),
+            ];
+            const profiles = await Users.find({ _id: { $in: profileIds } })
+                .select(SAFE_USER_FIELDS)
+                .lean();
+            const profileById = new Map(
+                profiles.map((profile) => [
+                    String(profile._id),
+                    applyLivePresence(profile),
+                ]),
+            );
 
-            const conversationsMap = {};
-
-            messages.forEach((msg) => {
-                if (!msg.from || !msg.to) {
-                    return;
-                }
-
-                const otherUser =
-                    msg.from._id.toString() === userId ? msg.to : msg.from;
-
-                const otherId = otherUser._id.toString();
-
-                // ==================================================
-                // Hide blocked conversations
-                // ==================================================
-
-                if (blockedUserIds.has(otherId)) {
-                    return;
-                }
-
-                // ==================================================
-                // Create conversation
-                // ==================================================
-
-                if (!conversationsMap[otherId]) {
-                    conversationsMap[otherId] = {
-                        user: otherUser,
-                        lastMessage: msg,
-                        unreadCount:
-                            msg.to._id.toString() === userId &&
-                            msg.status !== 'seen'
-                                ? 1
-                                : 0,
+            const conversations = rows
+                .filter((row) => profileById.has(String(row._id)))
+                .map((row) => {
+                    const { otherUserId, ...lastMessage } = row.lastMessage;
+                    lastMessage.from =
+                        profileById.get(String(lastMessage.from)) ||
+                        lastMessage.from;
+                    lastMessage.to =
+                        profileById.get(String(lastMessage.to)) ||
+                        lastMessage.to;
+                    return {
+                        user: profileById.get(String(row._id)),
+                        lastMessage,
+                        unreadCount: row.unreadCount,
                     };
-                } else {
-                    // ==================================================
-                    // Latest message
-                    // ==================================================
-
-                    if (
-                        msg.createdAt >
-                        conversationsMap[otherId].lastMessage.createdAt
-                    ) {
-                        conversationsMap[otherId].lastMessage = msg;
-                    }
-
-                    // ==================================================
-                    // Unread count
-                    // ==================================================
-
-                    if (
-                        msg.to._id.toString() === userId &&
-                        msg.status !== 'seen'
-                    ) {
-                        conversationsMap[otherId].unreadCount += 1;
-                    }
-                }
-            });
+                });
 
             return res.json({
                 success: true,
-                conversations: Object.values(conversationsMap),
+                conversations,
             });
         } catch (err) {
             console.error('Conversations error:', err);
@@ -1068,14 +1122,8 @@ router.post(
                 .sort({
                     createdAt: 1,
                 })
-                .populate(
-                    'from',
-                    'name email role image status slug accountStatus',
-                )
-                .populate(
-                    'to',
-                    'name email role image status slug accountStatus',
-                )
+                .populate('from', SAFE_USER_FIELDS)
+                .populate('to', SAFE_USER_FIELDS)
                 .populate('replyTo', 'message from to createdAt')
                 .lean();
 
@@ -1298,14 +1346,8 @@ router.patch(
             // ==================================================
 
             const updatedMessage = await Message.findById(existingMessage._id)
-                .populate(
-                    'from',
-                    'name email role image status slug accountStatus',
-                )
-                .populate(
-                    'to',
-                    'name email role image status slug accountStatus',
-                )
+                .populate('from', SAFE_USER_FIELDS)
+                .populate('to', SAFE_USER_FIELDS)
                 .populate('replyTo', 'message from to');
 
             if (!updatedMessage) {
@@ -1497,14 +1539,8 @@ router.post(
             const { reason } = req.body;
 
             const message = await Message.findById(messageId)
-                .populate(
-                    'from',
-                    'name email role image status slug accountStatus',
-                )
-                .populate(
-                    'to',
-                    'name email role image status slug accountStatus',
-                )
+                .populate('from', SAFE_USER_FIELDS)
+                .populate('to', SAFE_USER_FIELDS)
                 .populate('replyTo', 'message from to createdAt')
                 .lean();
 

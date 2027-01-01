@@ -56,6 +56,14 @@ const messageSchema = new mongoose.Schema(
             type: String,
             required: true,
         },
+
+        // Idempotency key supplied by the sending client: a
+        // retry with the same key returns the original message
+        // instead of creating a duplicate.
+        clientMessageId: {
+            type: String,
+            maxlength: 100,
+        },
     },
     { timestamps: true },
 );
@@ -63,5 +71,16 @@ const messageSchema = new mongoose.Schema(
 // indexes (optimized)
 messageSchema.index({ roomId: 1, createdAt: -1 });
 messageSchema.index({ to: 1, status: 1 });
+messageSchema.index({ from: 1, to: 1 });
+messageSchema.index({ to: 1, from: 1 });
+// Unique per sender, only for messages that carry a key
+// (partial, so keyless messages never collide on null).
+messageSchema.index(
+    { from: 1, clientMessageId: 1 },
+    {
+        unique: true,
+        partialFilterExpression: { clientMessageId: { $type: 'string' } },
+    },
+);
 
 module.exports = mongoose.model('Message', messageSchema);

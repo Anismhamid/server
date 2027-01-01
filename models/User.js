@@ -219,6 +219,12 @@ const userSchema = new mongoose.Schema(
             default: false,
         },
 
+        // آخر مرة كان فيها متصلاً (يُضبط عند انقطاع آخر socket)
+        lastSeen: {
+            type: Date,
+            default: null,
+        },
+
         /*
         |--------------------------------------------------------------------------
         | ACCOUNT STATUS

@@ -1,4 +1,5 @@
 const User = require('../../models/User');
+const presence = require('../../sockets/presence');
 
 const allowedPermissions = [
     'canLogin',
@@ -104,13 +105,14 @@ const updateUserPermission = async (req, res) => {
         ) {
             update.$inc = { tokenVersion: 1 };
             update.$set.status = false;
+            update.$set.lastSeen = new Date();
         }
 
         const user = await User.findByIdAndUpdate(userId, update, {
             new: true,
             runValidators: true,
         })
-            .select('-password -__v')
+            .select('-password -__v -pushTokens -resetPasswordToken -emailVerificationToken -recoveryVerificationToken -tokenVersion')
             .lean();
 
         if (!user) {
@@ -121,14 +123,21 @@ const updateUserPermission = async (req, res) => {
             });
         }
 
-        const io = req.app.get('io');
+        // Staff and the affected user only.
+        presence.emitToStaffAndUser(
+            'user:permissionChanged',
+            { userId: user._id.toString(), permission, enabled },
+            user._id,
+        );
 
-        if (io) {
-            io.emit('user:permissionChanged', {
-                userId: user._id.toString(),
-                permission,
-                enabled,
-            });
+        if (enabled === false) {
+            // A revoked permission must take effect now, not
+            // at next login: live sockets cache permissions
+            // (e.g. typing checks canSendMessages).
+            presence.disconnectUserSockets(
+                user._id,
+                'permission_revoked',
+            );
         }
 
         return res.status(200).json({

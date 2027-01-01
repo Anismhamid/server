@@ -375,8 +375,8 @@ const enrichReportTargets = async (reports) => {
         idsByType.message.length
             ? Message.find({ _id: { $in: idsByType.message } })
                   .select('message from to createdAt')
-                  .populate({ path: 'from', select: 'name email' })
-                  .populate({ path: 'to', select: 'name email' })
+                  .populate({ path: 'from', select: 'name slug image' })
+                  .populate({ path: 'to', select: 'name slug image' })
                   .lean()
             : [],
     ]);

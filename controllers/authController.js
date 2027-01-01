@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const User = require('../models/User');
 const { sendEmail } = require('../utils/mailer');
+const presence = require('../sockets/presence');
 
 const RESET_TOKEN_TTL_MS = 15 * 60 * 1000; // 15 دقيقة
 
@@ -175,6 +176,9 @@ const resetPassword = async (req, res) => {
         user.tokenVersion = (user.tokenVersion || 0) + 1;
 
         await user.save();
+
+        // tokenVersion bump ends live sockets too.
+        presence.disconnectUserSockets(user._id, 'password_reset');
 
         return res.status(200).json({
             message: 'Password reset successful',
