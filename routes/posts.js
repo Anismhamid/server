@@ -20,6 +20,27 @@ const Block = require('../models/Block');
 const { notifyUser } = require('../services/notify');
 const { notifyAdminsAndModerators } = require('../services/adminNotification');
 const { matchSavedSearches } = require('../services/matchSavedSearches');
+const { findCity } = require('../utils/marketInsights');
+
+// Real-estate listings carry a GeoJSON point for map search. The
+// client sends only the listing city (`location`), so derive the
+// approximate city-centre point here; an unknown city leaves the
+// point unset instead of failing the whole publish.
+const deriveGeoLocation = (category, data) => {
+    if (category !== 'RealEstate') return data;
+    const coords = data.geoLocation?.coordinates;
+    if (Array.isArray(coords) && coords.length === 2) return data;
+    const city = findCity(data.location);
+    if (city) {
+        data.geoLocation = {
+            type: 'Point',
+            coordinates: [city.lng, city.lat],
+        };
+    } else {
+        delete data.geoLocation;
+    }
+    return data;
+};
 
 // ============================================
 // Block check
@@ -342,6 +363,8 @@ router.post(
             // Create post. Server-owned fields are set here and cannot
             // be supplied by the client.
             // ============================================
+            deriveGeoLocation(category, value);
+
             const post = new Posts({
                 ...value,
 
@@ -609,6 +632,14 @@ router.put(
 
             const wasRejected = post.status === 'rejected';
             const needsReview = isOwner && ['rejected', 'accepted'].includes(post.status);
+
+            const mergedForGeo = deriveGeoLocation(post.category, {
+                location: post.location,
+                ...value,
+            });
+            if (mergedForGeo.geoLocation) {
+                value.geoLocation = mergedForGeo.geoLocation;
+            }
 
             // Update the existing discriminator document
             post.set(value);

@@ -808,9 +808,12 @@ const realEstateSchema = new mongoose.Schema({
             enum: ['Point'],
             default: 'Point',
         },
+        // Optional: derived server-side from the listing city when the
+        // client does not send it (it never did, which broke every
+        // real-estate publish). Unknown cities simply have no point.
         coordinates: {
             type: [Number],
-            required: true,
+            default: undefined,
         },
     },
 });

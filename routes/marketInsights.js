@@ -6,6 +6,7 @@ const User = require('../models/User');
 const Message = require('../models/Message');
 const { getPriceInsights } = require('../services/priceInsights');
 const {
+    CITY_COORDINATES,
     findCity,
     haversineKm,
     responseStats,
@@ -63,6 +64,23 @@ router.get('/price', async (req, res) => {
             message: 'Failed to load price insights',
         });
     }
+});
+
+// ============================================================
+// GET /api/market-insights/nearby/cities
+// The only cities the nearby map can centre on (approximate city
+// centres). The client city picker must offer exactly these, not
+// every city in the DB (picking an unknown one used to error).
+// ============================================================
+router.get('/nearby/cities', (req, res) => {
+    return res.json({
+        success: true,
+        cities: CITY_COORDINATES.map((city) => ({
+            name: city.name,
+            lat: city.lat,
+            lng: city.lng,
+        })),
+    });
 });
 
 // ============================================================
@@ -129,9 +147,22 @@ router.get('/nearby', async (req, res) => {
             .lean();
 
         const items = [];
+        // Listings whose city is outside the known list must not
+        // vanish silently: they are returned separately so the
+        // client can show them with an explanation.
+        const unknownItems = [];
         for (const post of candidates) {
             const city = findCity(post.location);
-            if (!city) continue;
+            if (!city) {
+                unknownItems.push({
+                    ...sanitizePost(post),
+                    city: post.location || null,
+                    coordinates: null,
+                    distanceKm: null,
+                    unknownLocation: true,
+                });
+                continue;
+            }
 
             const distanceKm = haversineKm(centerCity, city);
             if (distanceKm > radiusKm) continue;
@@ -169,6 +200,8 @@ router.get('/nearby', async (req, res) => {
                 approximate: true,
             },
             items: page,
+            unknownItems: unknownItems.slice(0, limit),
+            unknownCount: unknownItems.length,
         });
     } catch (error) {
         console.error('[market-insights] nearby:', error);
